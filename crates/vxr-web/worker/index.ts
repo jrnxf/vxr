@@ -4,12 +4,15 @@
 //   /api/me          whether sign-in is on, who is signed in, their bytes used and the limits
 //   /api/auth/*      Better Auth (worker/auth.ts): emailed links and codes, sessions
 //   /api/projects*   the account's cloud projects (worker/projects.ts)
+//   /api/shares/*    publishing a scene to a public link (worker/shares.ts)
 //   /api/account     deleting the account and everything it keeps (worker/account.ts)
 //   /account         the sign-in page (site/src/account/, built into dist/account.html)
+//   /s/*             a public link's page, snapshot and poster, for anybody (worker/shares.ts)
 import { deleteAccount } from './account';
 import { type Auth, fromApp, makeAuth } from './auth';
 import { type Mailer, mailerFor } from './mail';
 import { LIMITS, type Limits, json, problem, projects, usage } from './projects';
+import { publicShare, shares } from './shares';
 import { turnstile, type Verify } from './turnstile';
 
 export interface Env {
@@ -24,6 +27,8 @@ export interface Env {
   EMAIL_SENDER?: string;
   /** Sends sign-in emails through Resend (a Worker secret). Without it sign-in is off. */
   RESEND_API_KEY?: string;
+  /** Where a public link's Report goes (a mailto: address). Without it the page has no Report. */
+  REPORT_EMAIL?: string;
 }
 
 /** What the tests replace: the email sender, the Turnstile check and the limits. */
@@ -162,6 +167,7 @@ export async function handle(req: Request, env: Env, deps: Deps = DEFAULT): Prom
     res.headers.set('cache-control', 'no-cache');
     return res;
   }
+  if (path.startsWith('/s/')) return publicShare(req, env, path.slice('/s/'.length));
   if (!path.startsWith('/api/')) return env.ASSETS.fetch(req);
   const auth = authFor(env, url, deps);
   const limits = deps.limits ?? LIMITS;
@@ -198,6 +204,12 @@ export async function handle(req: Request, env: Env, deps: Deps = DEFAULT): Prom
     if (!user) return problem(401, 'signed_out');
     const rest = path.slice('/api/projects'.length).split('/').filter(Boolean);
     return projects(req, env, user.id, rest, limits);
+  }
+  if (path.startsWith('/api/shares/')) {
+    if (foreign(req, url)) return problem(403, 'origin');
+    const user = await who(auth, req);
+    if (!user) return problem(401, 'signed_out');
+    return shares(req, env, user.id, path.slice('/api/shares'.length).split('/').filter(Boolean), limits);
   }
   if (path === '/api/account') {
     if (foreign(req, url)) return problem(403, 'origin');

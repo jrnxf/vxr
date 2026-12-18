@@ -114,7 +114,7 @@ describe('projects', () => {
   });
 
   it('refuses a file over the file limit', async () => {
-    const a = await signedIn(new World({ account: 10_000, file: 1_000 }));
+    const a = await signedIn(new World({ ...LIMITS, account: 10_000, file: 1_000 }));
     const big = vox(1, 2_000);
     const res = await a.put('p1', big, null);
     expect(res.status).toBe(413);
@@ -131,7 +131,7 @@ describe('projects', () => {
   });
 
   it('refuses a save over the account limit, counting the file it replaces', async () => {
-    const a = await signedIn(new World({ account: 3_000, file: 2_000 }));
+    const a = await signedIn(new World({ ...LIMITS, account: 3_000, file: 2_000 }));
     const v = (await a.put('p1', vox(1, 1_500), null)).body.project.version;
     const over = await a.put('p2', vox(1, 1_500), null);
     expect(over.status).toBe(413);

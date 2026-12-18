@@ -20,8 +20,8 @@ use crate::render::{EXPORT_SIZES, Export};
 use crate::review::{Answer, Review, Script};
 use crate::touch::Touches;
 use crate::ui::{
-    AccountRow, Action, AiAction, ChatView, EditRow, FontBytes, Hybrid, LayerRow, Named, ProjectRow, RestoreAsk, Stats,
-    Sync, TourStep, TreeRow, group_thousands,
+    AccountRow, Action, AiAction, ChatView, EditRow, FontBytes, Hybrid, LayerRow, Named, ProjectRow, PublishRow,
+    RestoreAsk, Stats, Sync, TourStep, TreeRow, group_thousands,
 };
 
 /// Input quiet for this long raises the preview's budget (spikes/preview/RESULTS.md).
@@ -167,6 +167,11 @@ pub struct Editor {
     pub exported: Option<(Vec<u8>, (u32, u32))>,
     /// The last finished embed poster (a PNG), for the host to write with the embed folder.
     pub embedded: Option<Vec<u8>>,
+    /// A publish waiting for its poster to trace: the project, its name and the snapshot.
+    publish_job: Option<(String, String, Vec<u8>)>,
+    /// Whether a scene not published yet lets visitors open a copy (the publish dialog's
+    /// switch before the first publish).
+    pub publish_copy: bool,
     /// The last finished turntable's frames (PNGs, in order), for the host to write as a folder.
     pub turned: Option<Vec<Vec<u8>>>,
     /// Files a terminal agent's `export` made, for the host to hand over with its answer (the
@@ -341,6 +346,8 @@ impl Editor {
             export: None,
             exported: None,
             embedded: None,
+            publish_job: None,
+            publish_copy: true,
             turned: None,
             agent_files: Vec::new(),
             agent_render: None,
@@ -526,6 +533,15 @@ impl Editor {
                 })
             }
         };
+        self.ui.publish = self.ui.publish_open.then(|| {
+            let share = self.projects.current.as_deref().and_then(|id| self.library.share(&self.projects, id));
+            PublishRow {
+                name: self.ui.scene_name.clone(),
+                url: share.map(|s| s.url.clone()),
+                copy: share.map_or(self.publish_copy, |s| s.copy),
+                busy: self.publish_job.is_some() || self.library.publishing(),
+            }
+        });
         let opening = self.ui.projects_open && !self.projects_shown;
         self.projects_shown = self.ui.projects_open;
         if !self.ui.projects_open {
@@ -571,6 +587,7 @@ impl Editor {
                     unsaved: p.draft.is_some() || (here && unsaved),
                     current: here,
                     thumb: None,
+                    public: library.share(&self.projects, &p.id).is_some(),
                 };
                 (p.id.clone(), row)
             })
@@ -3054,6 +3071,23 @@ impl Editor {
         Ok(())
     }
 
+    /// Publish the scene as it is now to `project`'s public link, named `name`: trace its
+    /// poster, then send the snapshot `vox` with it (see the embed branch of the frame's
+    /// export check).
+    pub fn start_publish(&mut self, project: String, name: String, vox: Vec<u8>) -> Result<(), String> {
+        if self.publish_job.is_some() || self.library.publishing() {
+            return Err("a publish is already on its way".into());
+        }
+        self.start_embed_poster()?;
+        self.publish_job = Some((project, name, vox));
+        Ok(())
+    }
+
+    /// Whether a publish waits for its poster, or for its answer.
+    pub fn publishing(&self) -> bool {
+        self.publish_job.is_some() || self.library.publishing()
+    }
+
     /// Start a PNG export of the corner's view with the Render panel's settings.
     pub fn start_export(&mut self) -> Result<(), String> {
         let r = Export::start(
@@ -3353,6 +3387,14 @@ impl Editor {
                 self.agent_poster = Some(png);
                 None
             }
+            Some((Ok((png, _)), _)) if embed && self.publish_job.is_some() => {
+                self.export = None;
+                if let Some((project, name, vox)) = self.publish_job.take() {
+                    let copy = self.library.share(&self.projects, &project).is_none().then_some(self.publish_copy);
+                    self.library.publish(&self.projects, &project, &name, vox, Some(png), copy);
+                }
+                None
+            }
             Some((Ok((png, _)), _)) if embed => {
                 self.export = None;
                 self.embedded = Some(png);
@@ -3363,7 +3405,8 @@ impl Editor {
                 if agent {
                     self.agent_rendered = Some(Err(format!("could not embed: {e}")));
                 }
-                self.ui.toast(&self.ctx, format!("Could not embed: {e}"));
+                let what = if self.publish_job.take().is_some() { "publish" } else { "embed" };
+                self.ui.toast(&self.ctx, format!("Could not {what}: {e}"));
                 None
             }
             Some((Ok((png, _)), (w, h))) if agent => {

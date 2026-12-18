@@ -707,9 +707,25 @@ async function main() {
     return new Uint8Array(await r.arrayBuffer());
   };
   const font = (n) => get('fonts/' + n).catch(() => new Uint8Array());
+  // A public link's "Open a copy in vxr" (/?open=s/<id>, worker/shares.ts) starts on a copy of
+  // its scene, under its name; the island when the link is gone.
+  const link = new URLSearchParams(location.search).get('open') ?? '';
+  const shared = /^s\/[A-Za-z0-9]{10}$/.test(link) ? link : null;
+  let copyFailed = false;
+  const scene = shared
+    ? fetch('/' + shared + '.vox').then(async (r) => {
+        if (!r.ok) throw new Error(`${shared}: ${r.status}`);
+        const name = decodeURIComponent(r.headers.get('x-vxr-name') || 'scene');
+        return [new Uint8Array(await r.arrayBuffer()), /\.vox$/i.test(name) ? name : name + '.vox'];
+      }).catch((e) => {
+        warn('open the public link')(e);
+        copyFailed = true;
+        return get('scene.vox').then((b) => [b, 'island.vox']);
+      })
+    : get('scene.vox').then((b) => [b, 'island.vox']);
   // The scene and fonts do not need the module: fetch them alongside the wasm, not after it.
   const assets = Promise.all([
-    get('scene.vox'),
+    scene,
     font('Geist-Regular.ttf'), font('Geist-Medium.ttf'), font('Geist-SemiBold.ttf'),
     font('GeistMono-Regular.ttf'), font('GeistMono-Medium.ttf'), font('GeistMono-UltraBlack.ttf'),
     font('Inter-Regular.ttf'), font('lucide.ttf'),
@@ -717,8 +733,8 @@ async function main() {
   assets.catch(() => {}); // if init() throws first, its error is the one shown
   await init();
   fit();
-  const [vox, ...fonts] = await assets;
-  app = await start(canvas, vox, 'island.vox', dpr(), ...fonts);
+  const [[vox, sceneName], ...fonts] = await assets;
+  app = await start(canvas, vox, sceneName, dpr(), ...fonts);
   window.vxr = app; // for the console and crates/vxr-web/check
   // The System theme follows the page's light or dark setting; a picked theme is kept here.
   const dark = matchMedia('(prefers-color-scheme: dark)');
@@ -730,7 +746,11 @@ async function main() {
   for (const [kind, key] of await window.vxrKeys.load().catch(() => [])) app.restore_key(kind, key);
   for (const [key, bytes] of await window.vxrProjects.preload().catch(warn('read the projects list')) ?? []) app.preload(key, bytes);
   await readHolds();
-  app.launch();
+  if (shared && !copyFailed) app.launch_copy();
+  else app.launch();
+  if (copyFailed) app.toast('That public link no longer works: its owner may have unpublished it.');
+  // A reload now opens the editor as usual (the copy's edits are its draft), not a second copy.
+  if (shared) history.replaceState(null, '', '/');
   // The first-run tour, once, and never for a link to a scene or project or an embed. It starts
   // when the editor is in front: at once, or when the landing page opens it.
   let toured = false;

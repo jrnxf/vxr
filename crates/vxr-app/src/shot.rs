@@ -1777,6 +1777,7 @@ fn library(dir: &Path) -> Result<(), String> {
         Ok(())
     };
     let row = |s: &Shot, k: usize| s.ed.ui.projects.get(k).map(|r| r.when.clone()).unwrap_or_default();
+    let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
 
     let mut a = Shot::new(Scene::new(NEW_SIZE), "Untitled", 2.0)?;
     device(&mut a, 1.8e9);
@@ -2102,6 +2103,16 @@ fn library(dir: &Path) -> Result<(), String> {
         format!("Sign out signs out and closes the popover ({:?})", a.ed.ui.toast_text()),
     )?;
 
+    // Signed out, Publish asks to sign in first.
+    a.open_file_row("file-publish")?;
+    serve(&mut a, &mut pa);
+    check(
+        a.ed.ui.sign_in.open && !a.ed.ui.publish_open,
+        format!("signed out, Publish opens the account popover instead ({:?})", a.ed.ui.toast_text()),
+    )?;
+    a.ui_click("account")?;
+    a.frames(30);
+
     // A link clicked in another tab: the page asks again, and the popover shows the check.
     a.ui_click("account")?;
     a.type_into("account-email", "ada@example.com")?;
@@ -2117,6 +2128,107 @@ fn library(dir: &Path) -> Result<(), String> {
         shown == Some("done") && !a.ed.ui.sign_in.open && a.ed.ui.toast_text() == Some("Signed in as ada@example.com"),
         format!("a link clicked in another tab signs this one in, with the check ({shown:?})"),
     )?;
+
+    // Publish: the dialog, the traced poster and the snapshot go up, the link lands on the
+    // clipboard and the library card shows the globe; Update link keeps the link; the switch
+    // and Unpublish change the link.
+    let trace = |s: &mut Shot| {
+        let mut n = 0;
+        while s.ed.export.is_some() && n < 3000 {
+            s.frames(1);
+            let _ = s.ed.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            n += 1;
+        }
+    };
+    a.open_file_row("file-publish")?;
+    serve(&mut a, &mut pa);
+    sync(&mut a, &mut pa, &mut server);
+    a.frames(12);
+    let opened = a.ed.ui.publish_open
+        && a.ed.ui.publish.as_ref().is_some_and(|r| r.url.is_none() && r.copy)
+        && ["publish-go", "publish-cancel", "publish-allow-copy"].iter().all(|h| a.ed.ui.hits.contains_key(*h))
+        && !a.ed.ui.hits.contains_key("publish-unpublish");
+    a.save_png(&dir.join("app-2x-publish.png"))?;
+    a.ui_click("publish-allow-copy")?;
+    serve(&mut a, &mut pa);
+    let off = a.ed.ui.publish.as_ref().is_some_and(|r| !r.copy);
+    a.ui_click("publish-go")?;
+    serve(&mut a, &mut pa);
+    let tracing = a.ed.publishing() && a.ed.ui.publish.as_ref().is_some_and(|r| r.busy);
+    trace(&mut a);
+    sync(&mut a, &mut pa, &mut server);
+    a.frames(12);
+    let share = server.shares.first().cloned();
+    let url = share.as_ref().map(|s| s.url());
+    check(
+        opened
+            && off
+            && tracing
+            && share
+                .as_ref()
+                .is_some_and(|s| !s.copy && s.poster.starts_with(b"\x89PNG") && Scene::from_vox(&s.bytes).is_ok())
+            && a.copied == url
+            && a.ed.ui.publish.as_ref().is_some_and(|r| r.url == url && !r.busy)
+            && a.ed.ui.hits.contains_key("publish-unpublish")
+            && a.ed.ui.toast_text() == Some("Published. The link is on your clipboard."),
+        format!(
+            "Publish traces the poster, puts the snapshot at a public link and copies it ({:?})",
+            a.ed.ui.toast_text()
+        ),
+    )?;
+    a.save_png(&dir.join("app-2x-publish-done.png"))?;
+
+    // Update link: the scene as it is now, at the same link.
+    edit(&mut a, [1, 1, 1], 4);
+    a.ui_click("publish-go")?;
+    serve(&mut a, &mut pa);
+    trace(&mut a);
+    sync(&mut a, &mut pa, &mut server);
+    let now = server.shares.first().is_some_and(|s| {
+        Scene::from_vox(&s.bytes).is_ok_and(|l| l.world_voxels(false) == a.ed.scene.world_voxels(false))
+    });
+    a.ui_click("publish-allow-copy")?;
+    serve(&mut a, &mut pa);
+    sync(&mut a, &mut pa, &mut server);
+    a.ui_click("publish-copy-link")?;
+    serve(&mut a, &mut pa);
+    check(
+        now && server.shares.len() == 1
+            && server.shares[0].url().as_str() == url.as_deref().unwrap_or_default()
+            && server.shares[0].copy
+            && a.copied == url,
+        "Update link puts the scene as it is now at the same link; the switch and Copy work".into(),
+    )?;
+    a.ui_click("publish-cancel")?;
+    a.frames(2);
+    menu(&mut a)?;
+    let badge = a.ed.ui.projects.iter().any(|r| r.current && r.public);
+    a.save_png(&dir.join("app-2x-publish-library.png"))?;
+    a.ed.ui.projects_open = false;
+    a.frames(2);
+
+    // Unpublish: the link stops working.
+    a.frames_with(2, vec![key(egui::Key::K, egui::Modifiers::COMMAND)]);
+    a.frames_with(1, vec![egui::Event::Text("publish".into())]);
+    a.frames_with(2, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+    serve(&mut a, &mut pa);
+    sync(&mut a, &mut pa, &mut server);
+    a.frames(12);
+    a.ui_click("publish-unpublish")?;
+    serve(&mut a, &mut pa);
+    sync(&mut a, &mut pa, &mut server);
+    check(
+        badge
+            && server.shares.is_empty()
+            && a.ed.ui.publish.as_ref().is_some_and(|r| r.url.is_none())
+            && a.ed.ui.toast_text() == Some("Unpublished: the link no longer works"),
+        format!(
+            "the library card shows a public scene; Cmd-K opens Publish and Unpublish stops the link ({:?})",
+            a.ed.ui.toast_text()
+        ),
+    )?;
+    a.frames_with(2, vec![key(egui::Key::Escape, egui::Modifiers::NONE)]);
+    check(!a.ed.ui.publish_open, "Escape closes the publish dialog".into())?;
 
     // Export library: every scene in it, as one zip of .vox files.
     let scenes = server.projects.len();

@@ -21,6 +21,11 @@
 //! its email has only the code, and the Worker hands it the session token, which the host keeps in
 //! the Keychain ([`Event::Session`]).
 //!
+//! Signed in, a scene also goes to a public link ([`Library::publish`]): the Worker keeps a
+//! snapshot of it and its traced poster, and anybody with the link sees it on a page in the
+//! embed viewer (`crates/vxr-web/worker/shares.ts`). Publishing the same project again updates
+//! the same link. The library's list carries the account's links ([`Library::shares`]).
+//!
 //! The popover also exports the whole library as one zip of `.vox` files ([`Library::export`],
 //! [`Event::Export`]) and deletes the account with everything in its library
 //! ([`Library::delete_account`]); the scenes on this device stay.
@@ -81,6 +86,27 @@ pub struct Remote {
     pub updated: f64,
 }
 
+/// A public link of the account's, as the library lists it.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Share {
+    pub id: String,
+    /// The project its snapshot came from: its id in the library, or this device's id for a
+    /// scene not in the library ([`Library::share_key`]).
+    pub project: String,
+    pub name: String,
+    pub url: String,
+    /// The page offers "Open a copy in vxr" and the `.vox` download.
+    #[serde(default = "yes")]
+    pub copy: bool,
+    /// Milliseconds since 1970.
+    #[serde(default)]
+    pub updated: f64,
+}
+
+fn yes() -> bool {
+    true
+}
+
 /// A request for the host to send: same-origin with the session cookie on the page, to the
 /// Worker with the bearer token in the desktop app.
 #[derive(Clone, Debug, PartialEq)]
@@ -130,6 +156,11 @@ pub enum Event {
     Auth(Auth),
     /// The desktop app's session token to keep (signed in) or to delete (signed out).
     Session(Option<String>),
+    /// The scene went to its public link `url` (`new`: a new link, not an update).
+    Published {
+        url: String,
+        new: bool,
+    },
     /// The whole library as a zip of `count` `.vox` files, to save as `name`.
     Export {
         name: String,
@@ -184,6 +215,13 @@ enum Want {
         name: String,
     },
     DeleteAccount,
+    /// Publishing to a public link, or changing whether visitors may open a copy.
+    Publish,
+    ShareCopy,
+    /// Taking down the public link under the key `key`.
+    Unpublish {
+        key: String,
+    },
 }
 
 /// An export under way: the files downloaded so far and how many are still to come.
@@ -218,6 +256,8 @@ pub struct Library {
     relist: bool,
     uploaded: HashMap<String, u32>,
     export: Option<Export>,
+    /// The account's public links, as the last list or publish left them.
+    pub shares: Vec<Share>,
 }
 
 #[derive(Deserialize)]
@@ -246,7 +286,14 @@ struct Me {
 #[derive(Deserialize)]
 struct List {
     projects: Vec<Remote>,
+    #[serde(default)]
+    shares: Vec<Share>,
     usage: u64,
+}
+
+#[derive(Deserialize)]
+struct Shared {
+    share: Share,
 }
 
 #[derive(Deserialize)]
@@ -409,6 +456,89 @@ impl Library {
         self.waiting.values().any(|w| matches!(w, Want::DeleteAccount))
     }
 
+    /// The key `project`'s public link goes under: its id in the library, or this device's id
+    /// for a scene not in it. A link made under this device's id keeps it after the scene
+    /// joins the library, so the same link updates.
+    pub fn share_key(&self, projects: &Projects, project: &str) -> String {
+        if self.shares.iter().any(|s| s.project == project) {
+            return project.to_string();
+        }
+        let user = self.account.user().map(|u| u.id.as_str()).unwrap_or_default();
+        projects.get(project).and_then(|p| p.library(user)).map_or_else(|| project.to_string(), |c| c.id.clone())
+    }
+
+    /// `project`'s public link, if it has one.
+    pub fn share(&self, projects: &Projects, project: &str) -> Option<&Share> {
+        let key = self.share_key(projects, project);
+        self.shares.iter().find(|s| s.project == key)
+    }
+
+    /// Publish `vox` (with its traced `poster`, a PNG) as `project`'s public link, named
+    /// `name`, or update the link it has. `copy` sets whether visitors may open a copy (None
+    /// keeps what the link has).
+    pub fn publish(
+        &mut self,
+        projects: &Projects,
+        project: &str,
+        name: &str,
+        mut vox: Vec<u8>,
+        poster: Option<Vec<u8>>,
+        copy: Option<bool>,
+    ) {
+        if self.account.user().is_none() || self.publishing() {
+            return;
+        }
+        let key = self.share_key(projects, project);
+        let name = name.strip_suffix(".vox").unwrap_or(name);
+        let poster = poster.unwrap_or_default();
+        let mut headers = vec![
+            ("x-vxr-name", encode(name)),
+            ("x-vxr-poster", poster.len().to_string()),
+            ("content-type", "application/octet-stream".into()),
+        ];
+        if let Some(copy) = copy {
+            headers.push(("x-vxr-copy", if copy { "1" } else { "0" }.into()));
+        }
+        vox.extend_from_slice(&poster);
+        let path = format!("/api/shares/{key}");
+        self.send(Want::Publish, "PUT", path, headers, vox);
+    }
+
+    /// Whether publishing, or changing or removing a link, is in flight.
+    pub fn publishing(&self) -> bool {
+        self.waiting.values().any(|w| matches!(w, Want::Publish | Want::ShareCopy | Want::Unpublish { .. }))
+    }
+
+    /// Show "Open a copy in vxr" on `project`'s public link, or not.
+    pub fn set_share_copy(&mut self, projects: &Projects, project: &str, copy: bool) {
+        let key = self.share_key(projects, project);
+        if self.publishing() || !self.shares.iter().any(|s| s.project == key) {
+            return;
+        }
+        let body = serde_json::to_vec(&serde_json::json!({ "copy": copy })).unwrap_or_default();
+        let headers = vec![("content-type", "application/json".into())];
+        let path = format!("/api/shares/{key}");
+        self.send(Want::ShareCopy, "PATCH", path, headers, body);
+    }
+
+    /// Take `project`'s public link down: it stops working.
+    pub fn unpublish(&mut self, projects: &Projects, project: &str) {
+        let key = self.share_key(projects, project);
+        if self.publishing() || !self.shares.iter().any(|s| s.project == key) {
+            return;
+        }
+        let path = format!("/api/shares/{key}");
+        self.send(Want::Unpublish { key }, "DELETE", path, Vec::new(), Vec::new());
+    }
+
+    /// Keep `share`, in place of the link it updates.
+    fn keep_share(&mut self, share: Share) {
+        match self.shares.iter_mut().find(|s| s.project == share.project) {
+            Some(s) => *s = share,
+            None => self.shares.insert(0, share),
+        }
+    }
+
     /// Ask for the library's list, once the one in flight (if any) has answered.
     pub fn list(&mut self) {
         if self.account.user().is_none() {
@@ -518,6 +648,7 @@ impl Library {
                 }
                 if account != self.account {
                     projects.signed_out(user.as_deref());
+                    self.shares.clear();
                     self.account = account;
                     events.push(Event::Listed);
                 }
@@ -534,6 +665,7 @@ impl Library {
                     self.uploaded.retain(|_, before| *before >= generation);
                     let fresh: Vec<String> = self.uploaded.keys().cloned().collect();
                     let merged = projects.merge_library(&user, &list.projects, &fresh);
+                    self.shares = list.shares;
                     for project in merged.thumbs {
                         let Some(c) = projects.get(&project).and_then(|p| p.library(&user)) else { continue };
                         let path = format!("/api/projects/{}/thumb", c.id);
@@ -798,6 +930,62 @@ impl Library {
                 ));
             }
             Want::DeleteAccount if reply.status == 401 => self.signed_out(projects, &mut events),
+            Want::Publish if ok => match serde_json::from_slice::<Shared>(&reply.body) {
+                Ok(Shared { share }) => {
+                    let url = share.url.clone();
+                    self.keep_share(share);
+                    events.push(Event::Published { url, new: reply.status == 201 });
+                    events.push(Event::Listed);
+                    // What the snapshot takes counts in the library's use.
+                    self.check();
+                }
+                Err(_) => events.push(Event::Toast("Could not publish: vxr gave an answer it could not read".into())),
+            },
+            Want::Publish | Want::ShareCopy | Want::Unpublish { .. } if reply.status == 401 => {
+                self.signed_out(projects, &mut events)
+            }
+            Want::Publish => {
+                let why = serde_json::from_slice::<Problem>(&reply.body).ok();
+                events.push(Event::Toast(match (reply.status, why) {
+                    (413, Some(p)) if p.error == "quota" => {
+                        format!(
+                            "Could not publish: your library is full ({} at most). Delete a scene or a link first.",
+                            size(p.limit)
+                        )
+                    }
+                    (413, Some(p)) => format!("Could not publish: the scene is over {}", size(p.limit)),
+                    (429, Some(p)) => {
+                        format!(
+                            "Could not publish: an account has at most {} public links. Unpublish one first.",
+                            p.limit
+                        )
+                    }
+                    (409, _) => {
+                        "Could not publish: it was published from somewhere else at the same moment. Try again.".into()
+                    }
+                    (0, _) => "Could not publish: vxr could not be reached. Try again.".into(),
+                    (status, _) => format!("Could not publish: vxr answered {status}. Try again."),
+                }));
+            }
+            Want::ShareCopy => match serde_json::from_slice::<Shared>(&reply.body) {
+                Ok(Shared { share }) if ok => {
+                    self.keep_share(share);
+                    events.push(Event::Listed);
+                }
+                _ => {
+                    events.push(Event::Toast("Could not change the link: vxr could not be reached. Try again.".into()))
+                }
+            },
+            Want::Unpublish { key } => {
+                if ok || reply.status == 404 {
+                    self.shares.retain(|s| s.project != key);
+                    events.push(Event::Toast("Unpublished: the link no longer works".into()));
+                    events.push(Event::Listed);
+                    self.check();
+                } else {
+                    events.push(Event::Toast("Could not unpublish: vxr could not be reached. Try again.".into()));
+                }
+            }
             Want::DeleteAccount => events.push(Event::Toast(
                 match serde_json::from_slice::<Problem>(&reply.body).ok().map(|p| p.error).as_deref() {
                     Some("confirm") => "Could not delete your account: the email did not match it.",
@@ -830,6 +1018,7 @@ impl Library {
         projects.signed_out(None);
         self.uploading.clear();
         self.uploaded.clear();
+        self.shares.clear();
         self.relist = false;
         events.push(Event::Listed);
     }
@@ -925,6 +1114,8 @@ pub struct FakeLibrary {
     pub session: Option<String>,
     /// Every project: id, name, version, bytes, thumbnail, updated (ms).
     pub projects: Vec<Stored>,
+    /// Every public link, newest first.
+    pub shares: Vec<StoredShare>,
     pub limit: u64,
     pub file_limit: u64,
     /// Answer every call with status 0, as when offline.
@@ -932,6 +1123,25 @@ pub struct FakeLibrary {
     versions: u32,
     sessions: u32,
     pub clock: f64,
+}
+
+/// A public link the fake keeps: its snapshot and poster.
+#[derive(Clone, Debug)]
+pub struct StoredShare {
+    pub id: String,
+    pub project: String,
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub poster: Vec<u8>,
+    pub copy: bool,
+    pub updated: f64,
+}
+
+impl StoredShare {
+    /// The link, as the Worker of the page at `https://vxr.test` makes it.
+    pub fn url(&self) -> String {
+        format!("https://vxr.test/s/{}", self.id)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1015,7 +1225,72 @@ impl FakeLibrary {
     }
 
     fn usage(&self) -> u64 {
-        self.projects.iter().map(|p| (p.bytes.len() + p.thumb.len()) as u64).sum()
+        let projects: u64 = self.projects.iter().map(|p| (p.bytes.len() + p.thumb.len()) as u64).sum();
+        projects + self.shares.iter().map(|s| (s.bytes.len() + s.poster.len()) as u64).sum::<u64>()
+    }
+
+    fn show_share(s: &StoredShare) -> serde_json::Value {
+        serde_json::json!({
+            "id": s.id, "project": s.project, "name": s.name, "url": s.url(), "copy": s.copy,
+            "size": s.bytes.len(), "poster": s.poster.len(), "created": s.updated, "updated": s.updated,
+        })
+    }
+
+    /// The answer to a call to `/api/shares/<key>`, as `worker/shares.ts` gives it.
+    fn share_call(&mut self, call: &Call, key: &str) -> Reply {
+        let header = |k: &str| call.headers.iter().find(|(h, _)| *h == k).map(|(_, v)| v.as_str());
+        let at = self.shares.iter().position(|s| s.project == key);
+        match (call.method, at) {
+            ("PUT", _) => {
+                let poster_len = header("x-vxr-poster").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                let Some(split) = call.body.len().checked_sub(poster_len) else {
+                    return Self::json(400, serde_json::json!({ "error": "bad_poster" }));
+                };
+                let (bytes, poster) = call.body.split_at(split);
+                if vxr_core::Scene::from_vox(bytes).is_err() {
+                    return Self::json(400, serde_json::json!({ "error": "not_vox" }));
+                }
+                let old = at.map_or(0, |i| (self.shares[i].bytes.len() + self.shares[i].poster.len()) as u64);
+                if self.usage() - old + call.body.len() as u64 > self.limit {
+                    return Self::json(413, serde_json::json!({ "error": "quota", "limit": self.limit }));
+                }
+                self.clock += 1000.0;
+                let name = header("x-vxr-name").unwrap_or("Untitled").replace("%20", " ");
+                let copy = match header("x-vxr-copy") {
+                    Some(v) => v != "0",
+                    None => at.is_none_or(|i| self.shares[i].copy),
+                };
+                let id = at.map_or_else(|| format!("S{:09}", self.shares.len() + 1), |i| self.shares[i].id.clone());
+                let share = StoredShare {
+                    id,
+                    project: key.into(),
+                    name,
+                    bytes: bytes.to_vec(),
+                    poster: poster.to_vec(),
+                    copy,
+                    updated: self.clock,
+                };
+                let status = if at.is_some() { 200 } else { 201 };
+                if let Some(i) = at {
+                    self.shares.remove(i);
+                }
+                self.shares.insert(0, share);
+                Self::json(status, serde_json::json!({ "share": Self::show_share(&self.shares[0]) }))
+            }
+            ("PATCH", Some(i)) => {
+                let body = serde_json::from_slice::<serde_json::Value>(&call.body).unwrap_or_default();
+                let Some(copy) = body.get("copy").and_then(|v| v.as_bool()) else {
+                    return Self::json(400, serde_json::json!({ "error": "bad_body" }));
+                };
+                self.shares[i].copy = copy;
+                Self::json(200, serde_json::json!({ "share": Self::show_share(&self.shares[i]) }))
+            }
+            ("DELETE", Some(i)) => {
+                self.shares.remove(i);
+                Reply { status: 204, ..Reply::default() }
+            }
+            _ => Self::json(404, serde_json::json!({ "error": "not_found" })),
+        }
     }
 
     fn show(p: &Stored) -> serde_json::Value {
@@ -1084,12 +1359,17 @@ impl FakeLibrary {
             self.email = None;
             self.session = None;
             self.projects.clear();
+            self.shares.clear();
             return Reply { status: 204, ..Reply::default() };
+        }
+        if let Some(key) = call.path.strip_prefix("/api/shares/") {
+            return self.share_call(call, key);
         }
         let rest = call.path.strip_prefix("/api/projects").unwrap_or_default();
         if rest.is_empty() {
             let list: Vec<_> = self.projects.iter().map(Self::show).collect();
-            return Self::json(200, serde_json::json!({ "projects": list, "usage": self.usage() }));
+            let shares: Vec<_> = self.shares.iter().map(Self::show_share).collect();
+            return Self::json(200, serde_json::json!({ "projects": list, "shares": shares, "usage": self.usage() }));
         }
         let rest = rest.trim_start_matches('/');
         let (id, thumb) = match rest.strip_suffix("/thumb") {
@@ -1447,6 +1727,39 @@ mod tests {
         let call = s.take_out().remove(0);
         assert!(s.answer(call.id, Reply { status: 404, ..Reply::default() }, &mut p).is_empty());
         assert_eq!(s.account, Account::Off);
+    }
+
+    #[test]
+    fn publishes_updates_the_same_link_and_unpublishes() {
+        let (_, mut p, mut s) = device();
+        let mut lib = FakeLibrary::signed_in("u1");
+        s.check();
+        lib.serve(&mut s, &mut p);
+        // A scene not in the library yet goes under this device's id.
+        let id = p.ensure("tower.vox");
+        s.publish(&p, &id, "tower.vox", vox(1), Some(b"png".to_vec()), Some(false));
+        let events = lib.serve(&mut s, &mut p);
+        let share = s.share(&p, &id).expect("published").clone();
+        assert!(events.contains(&Event::Published { url: share.url.clone(), new: true }));
+        assert_eq!((share.name.as_str(), share.copy), ("tower", false));
+        assert_eq!((lib.shares[0].bytes.clone(), lib.shares[0].poster.clone()), (vox(1), b"png".to_vec()));
+
+        // After the scene joins the library, publishing again updates the same link.
+        save(&mut p, &mut s, "tower.vox", vox(2));
+        lib.serve(&mut s, &mut p);
+        s.publish(&p, &id, "tower.vox", vox(2), Some(b"png".to_vec()), None);
+        let events = lib.serve(&mut s, &mut p);
+        assert!(events.contains(&Event::Published { url: share.url.clone(), new: false }));
+        assert_eq!(lib.shares.len(), 1);
+        assert_eq!((lib.shares[0].bytes.clone(), lib.shares[0].copy), (vox(2), false), "the setting stays");
+
+        s.set_share_copy(&p, &id, true);
+        lib.serve(&mut s, &mut p);
+        assert!(s.share(&p, &id).unwrap().copy && lib.shares[0].copy);
+
+        s.unpublish(&p, &id);
+        lib.serve(&mut s, &mut p);
+        assert!(s.share(&p, &id).is_none() && lib.shares.is_empty());
     }
 
     #[test]

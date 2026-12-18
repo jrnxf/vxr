@@ -271,6 +271,46 @@ pub fn run_action(ed: &mut Editor, p: &mut dyn Platform, action: Action) {
         }
         Action::SignOut => ed.library.sign_out(),
         Action::ExportLibrary => ed.library.export(),
+        Action::OpenPublish => {
+            if ed.library.account.user().is_none() {
+                ed.ui.open_account();
+                return toast(ed, "Sign in to publish a scene to a public link".into());
+            }
+            ed.ui.file_menu = false;
+            ed.ui.cmdk = None;
+            ed.ui.publish_open = true;
+            // The links may have changed on another device.
+            ed.library.list();
+        }
+        Action::Publish => {
+            let bytes = match vox_bytes(&ed.scene) {
+                Ok(b) => b,
+                Err(e) => return toast(ed, format!("Could not publish: {e}")),
+            };
+            let name = ed.ui.scene_name.clone();
+            let project = ed.projects.ensure(&name);
+            if let Err(e) = ed.start_publish(project, name, bytes) {
+                toast(ed, format!("Could not publish: {e}"));
+            }
+        }
+        Action::ShareCopy(copy) => {
+            let Some(project) = ed.projects.current.clone() else { return };
+            if ed.library.share(&ed.projects, &project).is_some() {
+                ed.library.set_share_copy(&ed.projects, &project, copy);
+            } else {
+                ed.publish_copy = copy;
+            }
+        }
+        Action::Unpublish => {
+            let Some(project) = ed.projects.current.clone() else { return };
+            ed.library.unpublish(&ed.projects, &project);
+        }
+        Action::CopyShareLink => {
+            let Some(project) = ed.projects.current.clone() else { return };
+            let Some(url) = ed.library.share(&ed.projects, &project).map(|s| s.url.clone()) else { return };
+            ctx.copy_text(url);
+            toast(ed, "Copied the link".into());
+        }
         Action::DeleteAccount => {
             let email = ed.ui.sign_in.confirm.clone();
             ed.library.delete_account(&email);
@@ -630,6 +670,15 @@ pub fn fetched(ed: &mut Editor, p: &mut dyn Platform, id: u32, reply: Reply) {
                 }
             }
             Event::Listed => catch_up(ed),
+            Event::Published { url, new } => {
+                ctx.copy_text(url);
+                let text = if new {
+                    "Published. The link is on your clipboard."
+                } else {
+                    "Updated the link. It is on your clipboard."
+                };
+                ed.ui.toast(&ctx, text.to_string());
+            }
             Event::Export { name, bytes, count } => {
                 let what = if count == 1 { "1 scene".to_string() } else { format!("{count} scenes") };
                 match p.save_zip(&name, &bytes) {
