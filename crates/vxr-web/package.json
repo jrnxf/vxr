@@ -27,7 +27,7 @@
     "oxlint": "1.91.0",
     "preact-render-to-string": "6.8.2",
     "typescript": "5.9.3",
-    "vite": "8.3.5",
+    "vite": "8.4.4",
     "vitest": "4.1.12",
     "wrangler": "4.151.2"
   }
