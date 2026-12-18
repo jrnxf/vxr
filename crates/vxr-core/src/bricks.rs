@@ -41,6 +41,13 @@ pub const VIEW_HALF_FOV: f32 = 0.35;
 /// the ball around it, so a small model in a big map still fills the picture. None when the
 /// map has no voxels.
 pub fn framing(map: &BrickMap) -> Option<([f32; 3], f32)> {
+    let (centre, half) = bounds(map)?;
+    Some((centre, (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt()))
+}
+
+/// The middle of the tight box of `map`'s voxels and its half size on each axis. None when
+/// the map has no voxels.
+pub fn bounds(map: &BrickMap) -> Option<([f32; 3], [f32; 3])> {
     let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
     map.for_each(|p, _| {
         for a in 0..3 {
@@ -52,8 +59,7 @@ pub fn framing(map: &BrickMap) -> Option<([f32; 3], f32)> {
         return None;
     }
     let half: [f32; 3] = std::array::from_fn(|a| (hi[a] - lo[a]) as f32 * 0.5);
-    let radius = (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt();
-    Some((std::array::from_fn(|a| lo[a] as f32 + half[a]), radius))
+    Some((std::array::from_fn(|a| lo[a] as f32 + half[a]), half))
 }
 
 /// How far from the middle the embed's eye sits to fit a ball of `radius` in a picture of
