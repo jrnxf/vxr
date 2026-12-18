@@ -208,6 +208,8 @@ mod icon {
     pub const SCAN_SEARCH: char = '\u{e537}';
     pub const ROTATE_CCW: char = '\u{e148}';
     pub const PENCIL: char = '\u{e1f9}';
+    pub const PENCIL_LINE: char = '\u{e4f0}';
+    pub const FILE_OUTPUT: char = '\u{e0c8}';
     pub const SPARKLES: char = '\u{e412}';
     pub const CHECK: char = '\u{e06c}';
     pub const TRIANGLE_ALERT: char = '\u{e193}';
@@ -453,6 +455,16 @@ pub enum Action {
     AddToLibrary,
     /// Download the scene as a `.vox` file, wherever its project is kept (for the host).
     DownloadVox,
+    /// Save As: write the scene to a new file the user picks, which the open scene then is
+    /// (for the host). Where there is no file picker (Safari, Firefox) the host asks for the
+    /// name in the top bar instead ([`Hybrid::start_scene_rename`]), which sends
+    /// [`Action::SaveAsNamed`].
+    SaveAs,
+    /// Save As under the name in [`Hybrid::scene_rename_to`] (for the host).
+    SaveAsNamed,
+    /// Rename the scene to the name in [`Hybrid::scene_rename_to`]: its file, its project and
+    /// its place in the library (for the host).
+    RenameScene,
     /// The account popover's Export library: every scene in the library as one zip of `.vox`
     /// files (for the host).
     ExportLibrary,
@@ -957,6 +969,12 @@ pub struct Hybrid {
     rename_focus: bool,
     /// A finished rename for the editor to apply: node or layer and new name.
     pub renamed: Option<(Named, String)>,
+    /// The scene name being typed in the top bar, and whether it names a Save As (as opposed
+    /// to a rename); whether the field still needs focus.
+    scene_rename: Option<(String, bool)>,
+    scene_rename_focus: bool,
+    /// The name [`Action::RenameScene`] or [`Action::SaveAsNamed`] takes, as typed.
+    pub scene_rename_to: Option<String>,
     /// The box being dragged with the select tool, in points.
     pub marquee: Option<Rect>,
     /// A box brush's base is drawn and its height follows the pointer (set by the editor).
@@ -1148,7 +1166,9 @@ const COMMANDS: &[Command] = &[
     Command { label: "Open .vox", keys: &["⌘", "O"], run: |h| h.actions.push(Action::Open) },
     Command { label: "Library", keys: &[], run: |h| h.toggle_projects_by_key() },
     Command { label: "Save .vox", keys: &["⌘", "S"], run: |h| h.actions.push(Action::Save) },
-    Command { label: "Save a copy…", keys: &["⇧", "⌘", "S"], run: |h| h.actions.push(Action::DownloadVox) },
+    Command { label: "Save as…", keys: &["⇧", "⌘", "S"], run: |h| h.actions.push(Action::SaveAs) },
+    Command { label: "Save a copy…", keys: &[], run: |h| h.actions.push(Action::DownloadVox) },
+    Command { label: "Rename scene", keys: &[], run: |h| h.start_scene_rename(false) },
     Command { label: "Sign in", keys: &[], run: |h| h.open_account() },
     Command { label: "Account", keys: &[], run: |h| h.open_account() },
     Command { label: "Add to library", keys: &[], run: |h| h.actions.push(Action::AddToLibrary) },
@@ -1315,6 +1335,9 @@ impl Hybrid {
             renaming: None,
             rename_focus: false,
             renamed: None,
+            scene_rename: None,
+            scene_rename_focus: false,
+            scene_rename_to: None,
             marquee: None,
             lifting: false,
             drag_from: None,
@@ -1857,6 +1880,10 @@ impl Hybrid {
                 self.renaming = None;
                 return;
             }
+            if self.scene_rename.is_some() && i.consume_key(Modifiers::NONE, Key::Escape) {
+                self.scene_rename = None;
+                return;
+            }
             // Escape drops a tree row being dragged where it came from.
             if self.tree_drag.is_some() && i.consume_key(Modifiers::NONE, Key::Escape) {
                 self.tree_drag = None;
@@ -1966,7 +1993,7 @@ impl Hybrid {
                 self.actions.push(Action::Open);
             }
             if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
-                self.actions.push(Action::DownloadVox);
+                self.actions.push(Action::SaveAs);
             }
             if i.consume_key(Modifiers::COMMAND, Key::S) {
                 self.actions.push(Action::Save);
@@ -2180,12 +2207,22 @@ impl Hybrid {
     // the keys and Embed.
     fn top_bar(&mut self, ctx: &Context, screen: Rect) {
         let name = ctx.fonts_mut(|f| f.layout_no_wrap(self.scene_name.clone(), sans(13.0), th().text));
+        // The scene name being typed: the name's slot grows with the text, with room to type.
+        let mut scene_rename = self.scene_rename.take();
+        let mut rename_focus = std::mem::take(&mut self.scene_rename_focus);
+        let mut rename_done = false;
+        let typed_w = scene_rename
+            .as_ref()
+            .map(|(t, _)| ctx.fonts_mut(|f| f.layout_no_wrap(t.clone(), sans(13.0), th().text).size().x));
         let brand = ctx.fonts_mut(|f| f.layout_no_wrap("vxr".into(), brand_font(13.0), th().text));
         let crumb = ctx.fonts_mut(|f| f.layout_no_wrap("Library".into(), sans(13.0), th().muted));
         let crumb_w = 8.0 + 16.0 + 6.0 + crumb.size().x + 8.0;
         // The name, a slot for the unsaved dot (kept so the bar does not shift with each edit)
         // and the chevron.
         let sel_w = 10.0 + name.size().x + 8.0 + 7.0 + 8.0 + 13.0 + 8.0;
+        // The field opens over the same slot, so nothing in the bar moves, and grows only once
+        // the text outgrows it (with room for the cursor).
+        let sel_w = typed_w.map_or(sel_w, |w| sel_w.max(10.0 + w + 16.0 + 10.0));
         // Over the dock, undo and redo are on it.
         let history = !self.touch;
         // Held upright a phone has room for the library and file buttons, the theme, the
@@ -2193,7 +2230,8 @@ impl Hybrid {
         // command list, which the command button opens).
         let slim = self.narrow;
         let w = if slim {
-            4.0 + 2.0 * 36.0 + 4.0
+            // Held upright the name field takes the bar while it is open.
+            4.0 + typed_w.map_or(2.0 * 36.0, |w| (w + 36.0).max(160.0).min(screen.width() - 40.0)) + 4.0
         } else {
             12.0 + LOGO_STEP
                 + brand.size().x
@@ -2215,7 +2253,18 @@ impl Hybrid {
                     .line_segment([pos2(*x + 0.5, cy - 10.0), pos2(*x + 0.5, cy + 10.0)], Stroke::new(1.0, th().line));
                 *x += 7.0;
             };
-            if slim {
+            if let Some((text, _)) = scene_rename.as_mut().filter(|_| slim) {
+                let field = Rect::from_min_max(pos2(rect.left() + 4.0, cy - 14.0), pos2(rect.right() - 4.0, cy + 14.0));
+                self.hits.insert("scene-rename".into(), field);
+                rename_done = Self::name_field(
+                    ui,
+                    (field, 7),
+                    field.shrink2(vec2(10.0, 0.0)),
+                    text,
+                    &mut rename_focus,
+                    ("scene-rename", 13.0, true),
+                );
+            } else if slim {
                 x = rect.left() + 4.0;
                 let r = tbtn_on(ui, &mut x, cy, Some(icon::FOLDER), "", "library", true, self.projects_open);
                 self.hits.insert("library".into(), r.rect);
@@ -2265,33 +2314,54 @@ impl Hybrid {
                 x += SLASH_W;
                 // #scene-select: the scene's name, which opens the file menu.
                 let sel = Rect::from_min_size(pos2(x, cy - 14.0), vec2(sel_w, 28.0));
-                let resp = ui.interact(sel, Id::unique("scene-select"), Sense::click());
                 self.hits.insert("scene-select".into(), sel);
-                if resp.clicked() {
-                    self.toggle_file_menu();
+                if let Some((text, _)) = scene_rename.as_mut() {
+                    // Rename: a field in place of the name, the chevron and the unsaved dot, its
+                    // text where the name was.
+                    self.hits.insert("scene-rename".into(), sel);
+                    rename_done = Self::name_field(
+                        ui,
+                        (sel, 7),
+                        sel.shrink2(vec2(10.0, 0.0)),
+                        text,
+                        &mut rename_focus,
+                        ("scene-rename", 13.0, true),
+                    );
+                    x = sel.right();
+                } else {
+                    let resp = ui.interact(sel, Id::unique("scene-select"), Sense::click());
+                    if resp.clicked() {
+                        self.toggle_file_menu();
+                    }
+                    let plate = pressed(sel, &resp);
+                    let p = ui.painter();
+                    p.rect(
+                        plate,
+                        CornerRadius::same(7),
+                        th().tint(10),
+                        Stroke::new(1.0, th().line),
+                        StrokeKind::Inside,
+                    );
+                    if self.file_menu {
+                        p.rect_filled(plate, CornerRadius::same(7), th().accent_bg);
+                    } else if resp.hovered() {
+                        p.rect_filled(plate, CornerRadius::same(7), th().hover);
+                    }
+                    let nx = plate.left() + 10.0;
+                    let name_w = name.size().x;
+                    p.galley(pos2(nx, cy - name.size().y / 2.0), name, th().text);
+                    if self.unsaved {
+                        p.circle_filled(pos2(nx + name_w + 8.0 + 3.5, cy), 3.5, th().mid);
+                    }
+                    p.text(
+                        pos2(plate.right() - 13.0, cy),
+                        Align2::CENTER_CENTER,
+                        icon::CHEVRON_DOWN,
+                        icon_font(12.0),
+                        th().muted,
+                    );
+                    x = sel.right();
                 }
-                let plate = pressed(sel, &resp);
-                let p = ui.painter();
-                p.rect(plate, CornerRadius::same(7), th().tint(10), Stroke::new(1.0, th().line), StrokeKind::Inside);
-                if self.file_menu {
-                    p.rect_filled(plate, CornerRadius::same(7), th().accent_bg);
-                } else if resp.hovered() {
-                    p.rect_filled(plate, CornerRadius::same(7), th().hover);
-                }
-                let nx = plate.left() + 10.0;
-                let name_w = name.size().x;
-                p.galley(pos2(nx, cy - name.size().y / 2.0), name, th().text);
-                if self.unsaved {
-                    p.circle_filled(pos2(nx + name_w + 8.0 + 3.5, cy), 3.5, th().mid);
-                }
-                p.text(
-                    pos2(plate.right() - 13.0, cy),
-                    Align2::CENTER_CENTER,
-                    icon::CHEVRON_DOWN,
-                    icon_font(12.0),
-                    th().muted,
-                );
-                x = sel.right();
             }
             if !history {
                 return;
@@ -2312,6 +2382,18 @@ impl Hybrid {
                 }
             }
         });
+        if rename_done && let Some((text, save_as)) = scene_rename.take() {
+            let stem = self.scene_name.strip_suffix(".vox").unwrap_or(&self.scene_name);
+            if save_as {
+                self.scene_rename_to = Some(text);
+                self.actions.push(Action::SaveAsNamed);
+            } else if text.trim() != stem {
+                self.scene_rename_to = Some(text);
+                self.actions.push(Action::RenameScene);
+            }
+        }
+        self.scene_rename = scene_rename;
+        self.scene_rename_focus = rename_focus;
         if let Some((at, label, keys)) = tip {
             // Below the button: above it is the window's edge.
             tooltip(ctx, at, label, keys, Some((Rect::from_min_max(pos2(-1e6, -1e6), pos2(1e6, at.top())), true)));
@@ -3161,25 +3243,45 @@ impl Hybrid {
 
     /// The in-place rename field over a row's name; true once it loses focus (done).
     fn rename_field(ui: &mut egui::Ui, name_r: Rect, text: &mut String, focus: &mut bool) -> bool {
+        Self::name_field(ui, (name_r.expand2(vec2(4.0, 0.0)), 6), name_r, text, focus, ("tree-rename", 12.0, false))
+    }
+
+    /// The rename field over a name drawn in `size` points; true once it loses focus (done).
+    /// With `select` it takes focus with its text selected, so typing replaces it.
+    fn name_field(
+        ui: &mut egui::Ui,
+        (frame, radius): (Rect, u8),
+        name_r: Rect,
+        text: &mut String,
+        focus: &mut bool,
+        (id, size, select): (&str, f32, bool),
+    ) -> bool {
         ui.painter().rect(
-            name_r.expand2(vec2(4.0, 0.0)),
-            CornerRadius::same(6),
+            frame,
+            CornerRadius::same(radius),
             th().tint(9),
             Stroke::new(1.0, th().ring),
             StrokeKind::Inside,
         );
+        let id = Id::unique(id);
+        let chars = text.chars().count();
         let edit = egui::TextEdit::singleline(text)
-            .id(Id::unique("tree-rename"))
-            .font(sans(12.0))
+            .id(id)
+            .font(sans(size))
             .text_color(th().text)
             .frame(egui::Frame::NONE)
             .margin(egui::Margin::ZERO)
             .desired_width(name_r.width());
-        let line = ui.fonts_mut(|f| f.row_height(&sans(12.0)));
+        let line = ui.fonts_mut(|f| f.row_height(&sans(size)));
         let text_r = Rect::from_center_size(name_r.center(), vec2(name_r.width(), line));
         let out = ui.put(text_r, edit);
         if std::mem::take(focus) {
             out.request_focus();
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id).filter(|_| select) {
+                let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(chars));
+                state.cursor.set_char_range(Some(all));
+                state.store(ui.ctx(), id);
+            }
             false
         } else {
             out.lost_focus()
@@ -3208,7 +3310,9 @@ impl Hybrid {
             Entry::Row("file-open", icon::FOLDER_OPEN, "Open from disk…", KEY[1]),
             Entry::Sep,
             Entry::Row("file-save", icon::DOWNLOAD, "Save", KEY[2]),
-            Entry::Row("file-copy", icon::COPY, "Save a copy…", KEY[3]),
+            Entry::Row("file-save-as", icon::FILE_OUTPUT, "Save as…", KEY[3]),
+            Entry::Row("file-copy", icon::COPY, "Save a copy…", ""),
+            Entry::Row("file-rename", icon::PENCIL_LINE, "Rename…", ""),
         ];
         // Publishing needs an account, so it shows where there is sign-in.
         if self.account.is_some() {
@@ -3332,7 +3436,9 @@ impl Hybrid {
             Some("file-new") => self.request_new(),
             Some("file-open") => self.actions.push(Action::Open),
             Some("file-save") => self.actions.push(Action::Save),
+            Some("file-save-as") => self.actions.push(Action::SaveAs),
             Some("file-copy") => self.actions.push(Action::DownloadVox),
+            Some("file-rename") => self.start_scene_rename(false),
             Some("file-publish") => self.actions.push(Action::OpenPublish),
             Some("export-render") => {
                 if !self.render_panel {
@@ -4529,6 +4635,33 @@ impl Hybrid {
             (false, _) => "OBJ, slices and sprite exports take the whole scene".to_string(),
             (true, 0) => "OBJ, slices and sprite exports take only the selection, once voxels are selected".to_string(),
             (true, _) => format!("OBJ, slices and sprite exports take only the selection ({})", self.selection_hint()),
+        }
+    }
+
+    /// Open the field over the scene name in the top bar, its name without `.vox` selected:
+    /// Enter (or a click elsewhere) renames the scene, or (`save_as`) saves it as a new file
+    /// of that name, and Escape leaves it as it was.
+    pub fn start_scene_rename(&mut self, save_as: bool) {
+        self.file_menu = false;
+        self.cmdk = None;
+        self.sign_in.open = false;
+        self.projects_open = false;
+        self.theme_menu = false;
+        let name = &self.scene_name;
+        let stem = name.strip_suffix(".vox").or_else(|| name.strip_suffix(".VOX")).unwrap_or(name);
+        self.scene_rename = Some((stem.to_string(), save_as));
+        self.scene_rename_focus = true;
+    }
+
+    /// Whether the top bar's name field is open: for a Save As when `save_as`.
+    pub fn scene_renaming(&self) -> Option<bool> {
+        self.scene_rename.as_ref().map(|r| r.1)
+    }
+
+    /// Type `text` into the open name field in place of what it holds (the headless check).
+    pub fn set_scene_rename_text(&mut self, text: &str) {
+        if let Some((t, _)) = &mut self.scene_rename {
+            *t = text.into();
         }
     }
 
