@@ -52,6 +52,24 @@ async (stage) => {
     const wheel = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true, composed: true });
     a.canvas.dispatchEvent(wheel);
     step('the wheel is left to the page', !wheel.defaultPrevented && getComputedStyle(a.canvas).touchAction === 'pan-y');
+    // A pinch zooms the scene, not the page: a trackpad's (a wheel with Ctrl held) and two fingers.
+    const far = grab(a);
+    const pinch = new WheelEvent('wheel', { deltaY: -50, ctrlKey: true, bubbles: true, cancelable: true, composed: true });
+    a.canvas.dispatchEvent(pinch);
+    const near = grab(a);
+    step('a trackpad pinch zooms the scene and not the page', pinch.defaultPrevented && Math.abs(a.zoom - Math.exp(-0.5)) < 1e-6 && differ(far, near) > 500,
+      `${pinch.defaultPrevented} ${a.zoom} ${differ(far, near)}`);
+    const pr = a.getBoundingClientRect();
+    const finger = (type, id, x) => a.canvas.dispatchEvent(new PointerEvent(type, {
+      clientX: pr.left + x, clientY: pr.top + 100, button: 0, buttons: type === 'pointerup' ? 0 : 1, pointerId: id, pointerType: 'touch', isPrimary: id === 1, bubbles: true,
+    }));
+    const zoomed = a.zoom;
+    const turnedFrom = a.yaw;
+    finger('pointerdown', 1, 200); finger('pointerdown', 2, 300);
+    finger('pointermove', 2, 400); finger('pointerup', 2, 400); finger('pointerup', 1, 200);
+    step('two fingers spreading zoom in, without turning', Math.abs(a.zoom - Math.max(0.35, zoomed / 2)) < 1e-6 && a.yaw === turnedFrom, `${a.zoom} ${a.yaw}`);
+    a.zoom = 1;
+    a.kick();
     const before = grab(a);
     const yaw = a.yaw;
     const r = a.getBoundingClientRect();

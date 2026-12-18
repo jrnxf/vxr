@@ -6,7 +6,8 @@
 // fetches it while it still parses the page) or a `poster` attribute. The viewer (the wasm
 // beside this script) loads only when the element first comes on screen, draws only while it
 // is on screen, and every element on a page shares one GPU device. Drag or the arrow keys
-// turn the scene; the wheel is left alone, so the page keeps its scroll. `src` is a brick
+// turn the scene, and a pinch (a trackpad's, or two fingers) zooms it; a plain wheel or
+// two-finger scroll is left alone, so the page keeps its scroll. `src` is a brick
 // scene file or a .vox file. Without WebGPU, or when anything fails, the poster stays and a
 // short note says why.
 //
@@ -58,6 +59,7 @@
       this.yaw = 0.7;
       this.pitch = 0.5;
       this.zoom = 1;
+      this.pointers = new Map();
     }
 
     connectedCallback() {
@@ -173,6 +175,15 @@
       this.loop();
     }
 
+    // Zoom by `f` (under 1 is closer): no nearer than the scene's bounding sphere
+    // (VIEW_HALF_FOV in crates/vxr-core/src/bricks.rs), no further than three times the first view.
+    zoomBy(f) {
+      const z = Math.max(0.35, Math.min(3, this.zoom * f));
+      if (z === this.zoom) return;
+      this.zoom = z;
+      this.kick();
+    }
+
     turn(dx, dy) {
       this.yaw -= dx;
       this.pitch = Math.max(-1.2, Math.min(1.45, this.pitch + dy));
@@ -181,13 +192,36 @@
 
     setupInput() {
       const c = this.canvas;
+      const ps = this.pointers;
+      // Two fingers apart, for a touch pinch.
+      const spread = () => {
+        const [p, q] = [...ps.values()];
+        return Math.hypot(p.x - q.x, p.y - q.y) || 1;
+      };
       c.addEventListener('pointerdown', (e) => {
         if (e.button !== 0) return;
-        this.drag = { x: e.clientX, y: e.clientY, id: e.pointerId };
+        ps.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (ps.size === 1) {
+          this.drag = { x: e.clientX, y: e.clientY, id: e.pointerId };
+          c.style.cursor = 'grabbing';
+        } else if (ps.size === 2) {
+          // A second finger turns the drag into a pinch.
+          this.drag = null;
+          this.pinch = spread();
+        }
         c.setPointerCapture(e.pointerId);
-        c.style.cursor = 'grabbing';
       });
       c.addEventListener('pointermove', (e) => {
+        const p = ps.get(e.pointerId);
+        if (!p) return;
+        p.x = e.clientX;
+        p.y = e.clientY;
+        if (this.pinch && ps.size === 2) {
+          const d = spread();
+          this.zoomBy(this.pinch / d);
+          this.pinch = d;
+          return;
+        }
         const d = this.drag;
         if (!d || d.id !== e.pointerId) return;
         this.turn((e.clientX - d.x) * 0.008, (e.clientY - d.y) * 0.008);
@@ -195,7 +229,9 @@
         d.y = e.clientY;
       });
       const up = (e) => {
-        if (this.drag && this.drag.id === e.pointerId) {
+        if (!ps.delete(e.pointerId)) return;
+        if (ps.size < 2) this.pinch = null;
+        if ((this.drag && this.drag.id === e.pointerId) || !ps.size) {
           this.drag = null;
           c.style.cursor = '';
           this.last = 0;
@@ -204,6 +240,23 @@
       };
       c.addEventListener('pointerup', up);
       c.addEventListener('pointercancel', up);
+      // A trackpad pinch: Chrome and Firefox send it as a wheel with Ctrl held, which would
+      // zoom the page. A plain wheel stays the page's.
+      c.addEventListener('wheel', (e) => {
+        if (!e.ctrlKey) return;
+        e.preventDefault();
+        this.zoomBy(Math.exp(e.deltaY * 0.01));
+      }, { passive: false });
+      // Safari sends a trackpad pinch as gesture events instead; a touch pinch also fires
+      // them, but the pointer events above already carry it.
+      let g = 1;
+      c.addEventListener('gesturestart', (e) => { e.preventDefault(); g = 1; });
+      c.addEventListener('gesturechange', (e) => {
+        e.preventDefault();
+        if (ps.size >= 2) return;
+        this.zoomBy(g / e.scale);
+        g = e.scale;
+      });
       // The arrow keys turn the scene while it has the focus.
       if (!this.hasAttribute('tabindex')) this.tabIndex = 0;
       const keys = { ArrowLeft: [0.15, 0], ArrowRight: [-0.15, 0], ArrowUp: [0, 0.1], ArrowDown: [0, -0.1] };
