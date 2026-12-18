@@ -237,7 +237,8 @@ async (stage, arg) => {
     await click('account-confirm');
     await type('ada@example.com');
     await key('Enter');
-    await until(() => st().account === 'out' && /^Deleted your account/.test(st().toast ?? ''), 10000);
+    // The reply signs out between frames; the popover closes at the next frame.
+    await until(() => st().account === 'out' && st().signIn.shown === null && /^Deleted your account/.test(st().toast ?? ''), 10000);
     const s = st();
     const me = await (await fetch('/api/me', { cache: 'no-store' })).json();
     step('the email typed, Delete account deletes the account and its library and signs out',
