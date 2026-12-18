@@ -456,6 +456,26 @@ else
   mail 3
   results+=$'\n'"$(account code "$(sed -n 's/^\[vxr mail\] to ada@example.com: Sign in to vxr: \([0-9]\{6\}\)$/\1/p' "$wlog" | tail -1)")"
   results+=$'\n'"$(account save)"
+  # Publish to a public link, then open the link as anybody would, press Open a copy, and
+  # take the link down from the editor tab.
+  published="$(account publish)"
+  results+=$'\n'"$(grep -v '^link ' <<<"$published")"
+  link="$(sed -n 's/^link //p' <<<"$published")"
+  if [ -n "$link" ]; then
+    scene="$(axi eval "() => JSON.parse(window.vxr.state()).name" | unwrap)"
+    ashot publish
+    axi newpage "$link" >/dev/null || true
+    shared="$(newest)"
+    axi selectpage "$shared" >/dev/null
+    page="$(account shared)"
+    results+=$'\n'"$(grep -v '^open ' <<<"$page")"
+    ashot shared
+    axi open "$(sed -n 's/^open //p' <<<"$page")" >/dev/null
+    results+=$'\n'"$(account copied "$scene")"
+    ashot copied
+    axi selectpage "$editor" >/dev/null
+    results+=$'\n'"$(account unpublish)"
+  fi
   results+=$'\n'"$(account export)"
   results+=$'\n'"$(account delete)"
   ashot delete

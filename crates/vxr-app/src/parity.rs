@@ -114,6 +114,13 @@ fn tool(a: &Action) -> Option<&'static str> {
         | Action::DownloadVox
         | Action::ExportLibrary
         | Action::DeleteAccount
+        // Publishing to a public link: the owner's choice to make a scene public, never an
+        // agent's (docs/decisions.md).
+        | Action::OpenPublish
+        | Action::Publish
+        | Action::ShareCopy(_)
+        | Action::Unpublish
+        | Action::CopyShareLink
         | Action::Theme
         | Action::TourSeen => None,
     }

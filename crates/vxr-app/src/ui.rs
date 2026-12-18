@@ -459,7 +459,23 @@ pub enum Action {
     /// The account popover's confirmed Delete account, with the email typed in
     /// `sign_in.confirm` (for the host).
     DeleteAccount,
+    /// File menu's or Cmd-K's Publish to a public link: open the publish dialog, or ask to
+    /// sign in first (for the host).
+    OpenPublish,
+    /// The publish dialog's Publish or Update link: snapshot the scene as it is now, with its
+    /// poster, to the project's public link (for the host).
+    Publish,
+    /// The publish dialog's switch: whether visitors may open a copy and download the `.vox`
+    /// (for the host).
+    ShareCopy(bool),
+    /// The publish dialog's Unpublish: the link stops working (for the host).
+    Unpublish,
+    /// The publish dialog's Copy: the public link to the clipboard (for the host).
+    CopyShareLink,
 }
+
+/// What a dialog draws between its note and its buttons: given the room and the hits.
+type DialogBody<'a> = dyn FnMut(&mut Ui, Rect, &mut Vec<(String, Rect)>) + 'a;
 
 /// The library's card grid: the card's width and height, the gap between cards, the panel's
 /// padding and its header and footer heights.
@@ -484,6 +500,20 @@ pub struct ProjectRow {
     /// It is the open scene.
     pub current: bool,
     pub thumb: Option<egui::TextureId>,
+    /// It has a public link.
+    pub public: bool,
+}
+
+/// What the publish dialog shows for the open scene (set by the editor while it is open).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PublishRow {
+    pub name: String,
+    /// Its public link, once published.
+    pub url: Option<String>,
+    /// Visitors may open a copy and download the `.vox`.
+    pub copy: bool,
+    /// A publish, update or unpublish is in flight.
+    pub busy: bool,
 }
 
 /// The account, where there is sign-in (the browser), for the top bar's account control and
@@ -837,6 +867,9 @@ pub struct Hybrid {
     pub confirm_new: bool,
     /// The close confirm is open: the window is closing with edits not saved (desktop).
     pub confirm_close: bool,
+    /// The publish dialog is open, and what it shows (set by the editor while it is open).
+    pub publish_open: bool,
+    pub publish: Option<PublishRow>,
     /// The library under the top bar's Library crumb is open, its projects and the store's
     /// use and cap in bytes (set by the editor while it is open), and whether Clear was
     /// pressed once.
@@ -1122,6 +1155,7 @@ const COMMANDS: &[Command] = &[
     Command { label: "Export library", keys: &[], run: |h| h.actions.push(Action::ExportLibrary) },
     Command { label: "Delete account", keys: &[], run: |h| h.open_delete_account() },
     Command { label: "Embed", keys: &[], run: |h| h.actions.push(Action::Embed) },
+    Command { label: "Publish to a public link", keys: &[], run: |h| h.actions.push(Action::OpenPublish) },
     Command { label: "Show palette", keys: &[], run: |h| h.toggle_palette() },
     Command { label: "Edit color", keys: &[], run: |h| h.open_color_edit() },
     Command { label: "Edit material", keys: &[], run: |h| h.open_material_edit() },
@@ -1233,6 +1267,8 @@ impl Hybrid {
             styled: None,
             confirm_new: false,
             confirm_close: false,
+            publish_open: false,
+            publish: None,
             projects_open: false,
             projects: Vec::new(),
             storage: (0, 0),
@@ -1761,6 +1797,7 @@ impl Hybrid {
         self.fitted(ctx, |s| s.account_popover(ctx));
         self.fitted(ctx, |s| s.restore_prompt(ctx, screen));
         self.fitted(ctx, |s| s.close_confirm(ctx, screen));
+        self.fitted(ctx, |s| s.publish_dialog(ctx, screen));
         self.marquee(ctx);
         self.fitted(ctx, |s| s.palette_panel(ctx, screen));
         self.fitted(ctx, |s| s.color_editor(ctx, screen));
@@ -1871,6 +1908,13 @@ impl Hybrid {
                 } else if i.consume_key(Modifiers::NONE, Key::Enter) {
                     self.confirm_new = false;
                     self.actions.push(Action::New);
+                }
+                return;
+            }
+            // The publish dialog takes every key, as the other dialogs do: Escape closes it.
+            if self.publish_open {
+                if i.consume_key(Modifiers::NONE, Key::Escape) {
+                    self.publish_open = false;
                 }
                 return;
             }
@@ -3159,12 +3203,18 @@ impl Hybrid {
             ctx.animate_bool_with_time(key, false, 0.0);
             return;
         }
-        let entries = [
+        let mut entries = vec![
             Entry::Row("file-new", icon::FILE_PLUS, "New scene", KEY[0]),
             Entry::Row("file-open", icon::FOLDER_OPEN, "Open from disk…", KEY[1]),
             Entry::Sep,
             Entry::Row("file-save", icon::DOWNLOAD, "Save", KEY[2]),
             Entry::Row("file-copy", icon::COPY, "Save a copy…", KEY[3]),
+        ];
+        // Publishing needs an account, so it shows where there is sign-in.
+        if self.account.is_some() {
+            entries.push(Entry::Row("file-publish", icon::GLOBE, "Publish to a public link…", ""));
+        }
+        entries.extend([
             Entry::Sep,
             Entry::Head("EXPORT"),
             Entry::Row("export-render", icon::IMAGE_DOWN, "Render PNG", "R"),
@@ -3182,7 +3232,7 @@ impl Hybrid {
             Entry::Head("IMPORT"),
             Entry::Row("import-palette", icon::PALETTE, "Palette…", ".png .hex .gpl"),
             Entry::Row("import-image", icon::IMAGE_UP, "Image as voxels…", ".png"),
-        ];
+        ]);
         let height = |e: &Entry| match e {
             Entry::Head(_) => 26.0,
             Entry::Sep => 9.0,
@@ -3283,6 +3333,7 @@ impl Hybrid {
             Some("file-open") => self.actions.push(Action::Open),
             Some("file-save") => self.actions.push(Action::Save),
             Some("file-copy") => self.actions.push(Action::DownloadVox),
+            Some("file-publish") => self.actions.push(Action::OpenPublish),
             Some("export-render") => {
                 if !self.render_panel {
                     self.toggle_render_panel();
@@ -3943,6 +3994,123 @@ impl Hybrid {
         }
     }
 
+    /// The publish dialog: the open scene's public link (once published) with Copy, whether
+    /// visitors may open a copy, and Publish or Update link, and Unpublish.
+    fn publish_dialog(&mut self, ctx: &Context, screen: Rect) {
+        if !self.publish_open {
+            return;
+        }
+        let Some(row) = self.publish.clone() else { return };
+        let (title, note) = match &row.url {
+            None => (
+                "Publish to a public link",
+                format!(
+                    "Anybody with the link can see {} as it is now. Later edits stay private until you update the link.",
+                    row.name
+                ),
+            ),
+            Some(_) => (
+                "Public link",
+                format!(
+                    "Anybody with the link can see the snapshot of {}. Update link shows your edits since.",
+                    row.name
+                ),
+            ),
+        };
+        let url = row.url.clone();
+        let mut copy_link = false;
+        let mut flip = false;
+        let body_h = if url.is_some() { 12.0 + 36.0 + 8.0 + 32.0 } else { 12.0 + 32.0 };
+        let mut body = |ui: &mut Ui, room: Rect, hits: &mut Vec<(String, Rect)>| {
+            let p = ui.painter().clone();
+            let mut y = room.top() + 12.0;
+            if let Some(url) = &url {
+                let field = Rect::from_min_size(pos2(room.left(), y), vec2(room.width(), 36.0));
+                p.rect_filled(field, CornerRadius::same(8), th().hover);
+                p.rect_stroke(field, CornerRadius::same(8), Stroke::new(1.0, th().line), StrokeKind::Inside);
+                let label = p.layout_no_wrap("Copy".into(), sans_semibold(12.0), th().text);
+                let b = Rect::from_min_size(
+                    pos2(field.right() - 4.0 - label.size().x - 20.0, field.top() + 4.0),
+                    vec2(label.size().x + 20.0, 28.0),
+                );
+                let resp = ui.interact(b, Id::unique("publish-copy-link"), Sense::click());
+                p.rect_filled(b, CornerRadius::same(6), if resp.hovered() { th().line } else { th().panel_solid });
+                p.galley(pos2(b.left() + 10.0, b.center().y - label.size().y / 2.0), label, th().text);
+                hits.push(("publish-copy-link".into(), b));
+                copy_link |= resp.clicked();
+                let mut job = LayoutJob::default();
+                job.append(url, 0.0, TextFormat { font_id: mono(11.5), color: th().text, ..Default::default() });
+                job.wrap.max_width = b.left() - 8.0 - (field.left() + 12.0);
+                job.wrap.max_rows = 1;
+                job.wrap.break_anywhere = true;
+                let g = ctx.fonts_mut(|f| f.layout_job(job));
+                p.galley(pos2(field.left() + 12.0, field.center().y - g.size().y / 2.0), g, th().text);
+                hits.push(("publish-url".into(), field));
+                y = field.bottom() + 8.0;
+            }
+            let r = Rect::from_min_size(pos2(room.left() - 6.0, y), vec2(room.width() + 12.0, 32.0));
+            let resp = ui.interact(r, Id::unique("publish-allow-copy"), Sense::click());
+            hits.push(("publish-allow-copy".into(), r));
+            if resp.hovered() {
+                p.rect_filled(r, CornerRadius::same(7), th().hover);
+            }
+            let cy = r.center().y;
+            let b = Rect::from_center_size(pos2(r.left() + 13.0, cy), vec2(14.0, 14.0));
+            if row.copy {
+                p.rect_filled(b, CornerRadius::same(4), th().accent);
+                p.text(b.center(), Align2::CENTER_CENTER, icon::CHECK, icon_font(11.0), th().on_accent);
+            } else {
+                p.rect_stroke(b, CornerRadius::same(4), Stroke::new(1.0, th().faint), StrokeKind::Inside);
+            }
+            p.text(
+                pos2(r.left() + 30.0, cy),
+                Align2::LEFT_CENTER,
+                "Let visitors open a copy and download the .vox",
+                sans(12.5),
+                th().text,
+            );
+            flip |= resp.clicked();
+        };
+        let published = row.url.is_some();
+        let go = if row.busy {
+            "Publishing…"
+        } else if published {
+            "Update link"
+        } else {
+            "Publish"
+        };
+        let buttons = [("publish-go", go), ("publish-cancel", if published { "Close" } else { "Cancel" })];
+        let left = published.then_some(("publish-unpublish", "Unpublish"));
+        let picked = Self::dialog_with(
+            ctx,
+            screen,
+            &mut self.hits,
+            "publish-dialog",
+            title,
+            &note,
+            body_h,
+            &mut body,
+            &buttons,
+            left,
+        );
+        if copy_link {
+            self.actions.push(Action::CopyShareLink);
+        }
+        // While a publish is in flight the dialog stays as it is: one change at a time.
+        if row.busy {
+            return;
+        }
+        if flip {
+            self.actions.push(Action::ShareCopy(!row.copy));
+        }
+        match picked {
+            Some(0) => self.actions.push(Action::Publish),
+            Some(1) => self.publish_open = false,
+            Some(_) => self.actions.push(Action::Unpublish),
+            None => {}
+        }
+    }
+
     /// A centred dialog over a dimmed screen: a title, a note and buttons from the right (the
     /// first is the accent one), with `left` on its own at the left. Returns the button
     /// clicked: its index in `buttons`, or `buttons.len()` for `left`.
@@ -3957,6 +4125,24 @@ impl Hybrid {
         buttons: &[(&str, &str)],
         left: Option<(&str, &str)>,
     ) -> Option<usize> {
+        Self::dialog_with(ctx, screen, hits_out, id, title, note, 0.0, &mut |_, _, _| {}, buttons, left)
+    }
+
+    /// [`Self::dialog`] with `body_h` points of the dialog's own between the note and the
+    /// buttons, drawn by `body` (given the room, at the dialog's inner width, and the hits).
+    #[allow(clippy::too_many_arguments)]
+    fn dialog_with(
+        ctx: &Context,
+        screen: Rect,
+        hits_out: &mut HashMap<String, Rect>,
+        id: &str,
+        title: &str,
+        note: &str,
+        body_h: f32,
+        body: &mut DialogBody,
+        buttons: &[(&str, &str)],
+        left: Option<(&str, &str)>,
+    ) -> Option<usize> {
         Area::new(Id::unique(format!("{id}-backdrop")))
             .fade_in(false)
             .order(Order::Foreground)
@@ -3966,7 +4152,7 @@ impl Hybrid {
                 ui.painter().rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha(64));
                 ui.allocate_rect(screen, Sense::click_and_drag());
             });
-        let w = 320.0;
+        let w = if body_h > 0.0 { 380.0_f32.min(screen.width() - 24.0) } else { 320.0 };
         let mut job = LayoutJob::default();
         job.append(
             note,
@@ -3975,15 +4161,20 @@ impl Hybrid {
         );
         job.wrap.max_width = w - 32.0;
         let note = ctx.fonts_mut(|f| f.layout_job(job));
-        // Title, note, and the buttons' row 16 below it.
-        let h = 40.0 + note.size().y + 16.0 + 32.0 + 16.0;
+        // Title, note, the body, and the buttons' row 16 below it.
+        let h = 40.0 + note.size().y + body_h + 16.0 + 32.0 + 16.0;
         let rect = Rect::from_center_size(screen.center(), vec2(w, h));
         let mut hits = Vec::new();
         let mut picked = None;
         Self::panel(ctx, id, rect, Order::Foreground, |ui, rect| {
             let title = ui.painter().layout_no_wrap(title.into(), sans_semibold(13.0), th().text);
             ui.painter().galley(pos2(rect.left() + 16.0, rect.top() + 16.0), title, th().text);
+            let below = rect.top() + 40.0 + note.size().y;
             ui.painter().galley(pos2(rect.left() + 16.0, rect.top() + 40.0), note, th().muted);
+            if body_h > 0.0 {
+                let room = Rect::from_min_size(pos2(rect.left() + 16.0, below), vec2(rect.width() - 32.0, body_h));
+                body(ui, room, &mut hits);
+            }
             let by = rect.bottom() - 16.0 - 32.0;
             let mut right = rect.right() - 16.0;
             let ghost = |ui: &mut Ui, at: Rect, label: Arc<egui::Galley>, hit: &str| {
@@ -4196,6 +4387,13 @@ impl Hybrid {
                         if row.unsaved {
                             p.circle_filled(pv.right_top() + vec2(-9.0, 9.0), 3.5, th().mid);
                         }
+                        if row.public {
+                            // A public link: a globe chip in the preview's corner.
+                            let chip = Rect::from_min_size(pv.left_bottom() + vec2(6.0, -26.0), vec2(20.0, 20.0));
+                            p.rect_filled(chip, CornerRadius::same(6), th().panel_solid);
+                            p.rect_stroke(chip, CornerRadius::same(6), Stroke::new(1.0, th().line), StrokeKind::Inside);
+                            p.text(chip.center(), Align2::CENTER_CENTER, icon::GLOBE, icon_font(12.0), th().text);
+                        }
                     }
                 }
                 let (name, when) = match row {
@@ -4294,6 +4492,7 @@ impl Hybrid {
         let signed_in = self.account.as_ref().map(|a| a.signed_in);
         match label {
             "Sign in" => signed_in == Some(false),
+            "Publish to a public link" => signed_in.is_some(),
             "Account" | "Export library" | "Delete account" => signed_in == Some(true),
             "Add to library" => signed_in == Some(true) && self.account.as_ref().is_some_and(|a| a.can_add),
             _ => true,
@@ -7341,6 +7540,7 @@ mod tests {
                         unsaved: k % 2 == 0,
                         current: k == 0,
                         thumb: None,
+                        public: k == 1,
                     })
                     .collect();
                 h.storage = (180 << 20, 200 << 20);

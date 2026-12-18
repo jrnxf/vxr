@@ -825,11 +825,23 @@ impl App {
     /// Start the projects list from what the page preloaded: offer the newest draft back, or
     /// show the list. The demo scene the page started with is no file of the user's.
     pub fn launch(&mut self) {
+        self.launch_with(true);
+    }
+
+    /// [`Self::launch`] for a copy of a public link (`?open=s/<id>`): the copy stays in front,
+    /// with no draft offered back and no projects list over it.
+    pub fn launch_copy(&mut self) {
+        self.launch_with(false);
+    }
+
+    fn launch_with(&mut self, offers: bool) {
         self.woken = true;
         let editor = &mut self.host.editor;
         editor.projects = Projects::load(Box::new(Idb(std::mem::take(&mut self.preloaded))));
         editor.projects.reset(editor.scene.history().position());
-        vxr_app::host::launch(editor);
+        if offers {
+            vxr_app::host::launch(editor);
+        }
     }
 
     /// Ask the Worker who is signed in, which lists the library when someone is: at launch and
@@ -940,7 +952,7 @@ impl App {
         let e = &self.host.editor;
         let (c, h) = (&e.cam, e.scene.history());
         format!(
-            r#"{{"voxels":{},"tool":"{:?}","shape":"{:?}","mirror":{},"mirrorAxes":[{},{},{}],"lock":{},"brushSize":{},"sizePanel":{},"lifting":{},"span":{},"selected":{},"region":"{:?}","brushInside":{},"hasClip":{},"bounds":[{},{},{}],"boundsPanel":{},"slot":{},"colorEdit":{},"slotOp":"{:?}","colors":{:?},"undo":{},"redo":{},"cmdk":{},"name":{:?},"size":[{},{}],"ppp":{},"cam":[{},{},{},{},{},{}],"ortho":{},"inView":[{},{}],"cameraHints":{},"view":{},"viewPanel":{},"savedViews":[{}],"saveViewPick":{},"fileMenu":{},"confirmNew":{},"theme":"{}","themeMenu":{},"touch":{},"paletteOpen":{},"themeShown":{:?},"guides":[{},{},{}],"mode":"{}","objects":{},"models":{},"picked":{},"tree":[{}],"treeOn":{},"picks":[{}],"renaming":{},"layers":[{}],"layerOn":{},"render":{{"shown":{},"spp":{},"rows":{},"current":{},"restarts":{},"timestamps":{},"panel":{},"full":{},"size":[{},{}],"maxSpp":{},"exposure":{},"gamma":{},"vignette":{},"aperture":{},"focus":{},"focusPick":{},"sky":{},"physicalSky":{},"export":{},"frame":{}}},"review":{},"undoLabel":{},"asks":{:?},"unsaved":{},"projectsMenu":{},"projects":[{}],"current":{},"restore":{},"confirmClose":{},"storage":[{},{}],"account":{},"signIn":{{"shown":{},"error":{},"checking":{},"challenge":{}}},"toast":{},"agents":{{"panel":{},"available":{},"web":{},"allowed":{},"review":{},"connecting":{},"error":{},"fail":{},"code":{:?},"clients":[{}],"edits":[{}],"chip":{:?},"live":[{}],"calls":[{}]}},"help":{},"tour":{}}}"#,
+            r#"{{"voxels":{},"tool":"{:?}","shape":"{:?}","mirror":{},"mirrorAxes":[{},{},{}],"lock":{},"brushSize":{},"sizePanel":{},"lifting":{},"span":{},"selected":{},"region":"{:?}","brushInside":{},"hasClip":{},"bounds":[{},{},{}],"boundsPanel":{},"slot":{},"colorEdit":{},"slotOp":"{:?}","colors":{:?},"undo":{},"redo":{},"cmdk":{},"name":{:?},"size":[{},{}],"ppp":{},"cam":[{},{},{},{},{},{}],"ortho":{},"inView":[{},{}],"cameraHints":{},"view":{},"viewPanel":{},"savedViews":[{}],"saveViewPick":{},"fileMenu":{},"confirmNew":{},"theme":"{}","themeMenu":{},"touch":{},"paletteOpen":{},"themeShown":{:?},"guides":[{},{},{}],"mode":"{}","objects":{},"models":{},"picked":{},"tree":[{}],"treeOn":{},"picks":[{}],"renaming":{},"layers":[{}],"layerOn":{},"render":{{"shown":{},"spp":{},"rows":{},"current":{},"restarts":{},"timestamps":{},"panel":{},"full":{},"size":[{},{}],"maxSpp":{},"exposure":{},"gamma":{},"vignette":{},"aperture":{},"focus":{},"focusPick":{},"sky":{},"physicalSky":{},"export":{},"frame":{}}},"review":{},"undoLabel":{},"asks":{:?},"unsaved":{},"projectsMenu":{},"projects":[{}],"current":{},"restore":{},"confirmClose":{},"publish":{},"storage":[{},{}],"account":{},"signIn":{{"shown":{},"error":{},"checking":{},"challenge":{}}},"toast":{},"agents":{{"panel":{},"available":{},"web":{},"allowed":{},"review":{},"connecting":{},"error":{},"fail":{},"code":{:?},"clients":[{}],"edits":[{}],"chip":{:?},"live":[{}],"calls":[{}]}},"help":{},"tour":{}}}"#,
             e.scene.map.voxels,
             e.ui.tool,
             e.ui.shape,
@@ -1102,6 +1114,15 @@ impl App {
                 r.name, r.when, r.changed
             )),
             e.ui.confirm_close,
+            match (&e.ui.publish, e.ui.publish_open) {
+                (Some(r), true) => format!(
+                    r#"{{"url":{},"copy":{},"busy":{}}}"#,
+                    r.url.as_ref().map_or("null".into(), |u| format!("{u:?}")),
+                    r.copy,
+                    r.busy
+                ),
+                _ => "null".into(),
+            },
             e.projects.usage(),
             vxr_app::projects::CAP,
             match &e.library.account {
