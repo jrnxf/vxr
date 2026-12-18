@@ -198,6 +198,7 @@ enum Want {
     },
     Rename {
         project: String,
+        id: String,
     },
     /// `from` is the open scene's project as the download was asked for.
     Download {
@@ -605,7 +606,9 @@ impl Library {
         let name = p.name.strip_suffix(".vox").unwrap_or(&p.name);
         let headers = vec![("x-vxr-name", encode(name))];
         let path = format!("/api/projects/{}", c.id);
-        self.send(Want::Rename { project: project.into() }, "PATCH", path, headers, Vec::new());
+        self.uploaded.insert(c.id.clone(), u32::MAX);
+        let want = Want::Rename { project: project.into(), id: c.id.clone() };
+        self.send(want, "PATCH", path, headers, Vec::new());
     }
 
     /// Whether opening `project` takes the library's copy: it has none here, or the library's
@@ -808,24 +811,29 @@ impl Library {
                     self.upload(projects, &project, vox, thumb);
                 }
             }
-            Want::Rename { project } => match reply.status {
-                200..300 => self.list(),
-                401 => self.signed_out(projects, &mut events),
-                // Deleted from the library since: the next list lets it go.
-                404 => {}
-                _ => {
-                    // The next save goes up with the name, as a save the library has not seen.
-                    projects.update(&project, |p| {
-                        if let Some(c) = &mut p.cloud {
-                            c.dirty = true;
-                        }
-                    });
-                    let name = projects.get(&project).map(|p| p.name.clone()).unwrap_or_default();
-                    events.push(Event::Toast(format!(
+            Want::Rename { project, id } => {
+                if !self.waiting.values().any(|w| matches!(w, Want::Rename { id: other, .. } if *other == id)) {
+                    self.uploaded.insert(id, self.lists);
+                }
+                match reply.status {
+                    200..300 => self.list(),
+                    401 => self.signed_out(projects, &mut events),
+                    // Deleted from the library since: the next list lets it go.
+                    404 => {}
+                    _ => {
+                        // The next save goes up with the name, as a save the library has not seen.
+                        projects.update(&project, |p| {
+                            if let Some(c) = &mut p.cloud {
+                                c.dirty = true;
+                            }
+                        });
+                        let name = projects.get(&project).map(|p| p.name.clone()).unwrap_or_default();
+                        events.push(Event::Toast(format!(
                         "Renamed {name} on this device: the library could not be reached. It takes the name with the next save."
                     )));
+                    }
                 }
-            },
+            }
             Want::Download { project, reload, from } => {
                 // Chosen in the list while another scene was open: once a different one is,
                 // the download is no longer wanted.
@@ -1922,6 +1930,30 @@ mod tests {
         let events = lib.serve(&mut s, &mut p);
         assert!(events.contains(&Event::Renamed { project: id.clone(), name: "dusk".into() }), "{events:?}");
         assert_eq!(p.get(&id).unwrap().name, "dusk");
+    }
+
+    #[test]
+    fn a_list_from_before_a_rename_keeps_the_new_name() {
+        let (_, mut p, mut s) = device();
+        let mut lib = FakeLibrary::signed_in("u1");
+        s.check();
+        lib.serve(&mut s, &mut p);
+        let id = save(&mut p, &mut s, "island.vox", vox(1));
+        lib.serve(&mut s, &mut p);
+        s.list();
+        let list = s.take_out().remove(0);
+        let stale = lib.answer(&list);
+        p.update(&id, |r| r.name = "harbour.vox".into());
+        s.rename(&p, &id);
+        let patch = s.take_out().remove(0);
+        // The list from before the rename answers first, with the old name.
+        let events = s.answer(list.id, stale, &mut p);
+        assert!(!events.iter().any(|e| matches!(e, Event::Renamed { .. })), "{events:?}");
+        assert_eq!(p.get(&id).unwrap().name, "harbour.vox");
+        // Out of reach: the next save carries the new name.
+        let events = s.answer(patch.id, Reply::default(), &mut p);
+        assert!(matches!(&events[..], [Event::Toast(t)] if t.contains("Renamed harbour.vox")), "{events:?}");
+        assert!(p.get(&id).unwrap().cloud.as_ref().unwrap().dirty);
     }
 
     #[test]
