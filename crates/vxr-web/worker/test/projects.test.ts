@@ -103,6 +103,34 @@ describe('projects', () => {
     expect((await a.json('/api/projects')).body.projects).toHaveLength(1);
   });
 
+  it('renames a project and keeps its bytes and version', async () => {
+    const a = await signedIn();
+    const v1 = (await a.put('p1', vox(1), null, 'Island')).body.project.version;
+    const rename = (id: string, name: string | null, headers: Record<string, string> = {}) =>
+      a.json(`/api/projects/${id}`, { method: 'PATCH', headers: name === null ? headers : { 'x-vxr-name': encodeURIComponent(name), ...headers } });
+    const res = await rename('p1', 'Harbour / dawn');
+    expect(res.status).toBe(200);
+    expect(res.body.project).toMatchObject({ id: 'p1', name: 'Harbour / dawn', version: v1 });
+    expect((await a.json('/api/projects')).body.projects).toMatchObject([{ id: 'p1', name: 'Harbour / dawn', version: v1 }]);
+    expect(await bytes(await a.fetch('/api/projects/p1'))).toEqual(vox(1));
+    // A save of the version it had still saves: a rename is no new version.
+    expect((await a.put('p1', vox(2), v1, 'Harbour / dawn')).status).toBe(200);
+    expect((await rename('p1', null)).status).toBe(400);
+    expect((await rename('p1', '  \u0007 ')).status).toBe(400);
+    expect((await rename('nope', 'X')).status).toBe(404);
+    expect((await rename('p1', 'X', { origin: 'https://evil.example' })).status).toBe(403);
+  });
+
+  it('takes a new name from the same bytes saved again', async () => {
+    const a = await signedIn();
+    const v1 = (await a.put('p1', vox(1), null, 'Island')).body.project.version;
+    // Renamed while the library could not be reached: the next save carries the name.
+    const again = await a.put('p1', vox(1), v1, 'Harbour');
+    expect(again.status).toBe(200);
+    expect(again.body.project).toMatchObject({ name: 'Harbour', version: v1 });
+    expect((await a.json('/api/projects')).body.projects[0].name).toBe('Harbour');
+  });
+
   it('keeps accounts apart', async () => {
     const w = new World();
     const a = await signedIn(w, '192.0.2.21');

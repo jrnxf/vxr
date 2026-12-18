@@ -5,6 +5,7 @@
 //   GET    /api/projects/:id        the .vox (ETag is the version)
 //   PUT    /api/projects/:id        save: If-None-Match: * to add a new one, If-Match: "<version>"
 //                                   to replace that version; x-vxr-name and x-vxr-device
+//   PATCH  /api/projects/:id        rename it: x-vxr-name, the bytes and the version stay
 //   DELETE /api/projects/:id        remove it from the account, and its public link
 //   GET    /api/projects/:id/thumb  its thumbnail (PNG)
 //   PUT    /api/projects/:id/thumb  set it
@@ -153,15 +154,19 @@ function matchVersion(h: string | null): string | null {
   return m ? m[1] : null;
 }
 
-export function nameOf(req: Request): string {
+/** The name in x-vxr-name, cleaned, or '' when it has none. */
+function givenName(req: Request): string {
   let raw = req.headers.get('x-vxr-name') ?? '';
   try {
     raw = decodeURIComponent(raw);
   } catch {
     // Not percent-encoded: take it as it is.
   }
-  const name = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, NAME_CHARS);
-  return name || 'Untitled';
+  return raw.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, NAME_CHARS);
+}
+
+export function nameOf(req: Request): string {
+  return givenName(req) || 'Untitled';
 }
 
 function deviceOf(req: Request): string {
@@ -194,6 +199,8 @@ export async function projects(req: Request, env: Store, user: string, path: str
       return read(req, env, user, id);
     case 'PUT':
       return save(req, env, user, id, limits);
+    case 'PATCH':
+      return rename(req, env, user, id);
     case 'DELETE':
       return remove(env, user, id);
     default:
@@ -230,8 +237,13 @@ async function save(req: Request, env: Store, user: string, id: string, limits: 
   const hash = await sha256(bytes);
   const now = Date.now();
   const current = await row(env.DB, user, id);
-  // The same bytes saved again (a retried save whose answer was lost): nothing to do.
-  if (current && current.hash === hash) return saved(current, 200);
+  // The same bytes saved again (a retried save whose answer was lost, or a save after a rename
+  // that did not reach the library): only the name can be new.
+  if (current && current.hash === hash) {
+    if (current.name === name) return saved(current, 200);
+    await env.DB.prepare('update project set name = ? where user_id = ? and id = ?').bind(name, user, id).run();
+    return saved({ ...current, name }, 200);
+  }
   const fresh = create ? !current : current?.version === base;
   if (!fresh) return conflict(env, user, id, name, device, bytes, hash, now, current, limits);
   const version = newVersion();
@@ -318,6 +330,18 @@ async function conflict(
   }
   const r = await row(env.DB, user, copy);
   return json({ error: 'conflict', id, copy: show(r!), current: current && show(current) }, 409);
+}
+
+/** Renames a project. Its bytes and version stay, so no other device sees it as a new save. */
+async function rename(req: Request, env: Store, user: string, id: string): Promise<Response> {
+  const name = givenName(req);
+  if (!name) return problem(400, 'bad_name');
+  const res = await env.DB.prepare('update project set name = ?, updated_at = ? where user_id = ? and id = ?')
+    .bind(name, Date.now(), user, id)
+    .run();
+  if (res.meta.changes !== 1) return problem(404, 'not_found');
+  const r = await row(env.DB, user, id);
+  return json({ project: show(r!) });
 }
 
 async function remove(env: Store, user: string, id: string): Promise<Response> {

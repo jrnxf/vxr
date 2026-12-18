@@ -154,6 +154,12 @@ pub struct Editor {
     /// connection, [`Editor::loads`] when it asked and, once the confirm closed, whether the
     /// user started the new scene.
     agent_new: Option<(u64, u64, Option<bool>)>,
+    /// An agent's `rename_scene`: the agent's connection and, once the host ran it, how it
+    /// went (the new name, or why not).
+    agent_rename: Option<(u64, Option<Result<String, String>>)>,
+    /// A rename the page is doing to the file behind its handle: the project and the name it
+    /// asked for ([`crate::host::renamed_file`]).
+    pub renaming: Option<(String, String)>,
     /// How many scenes were loaded (opened or started new), to tell which scene is shown.
     loads: u64,
     /// Seconds on a clock that runs without frames (the desktop's monotonic clock; the page sets
@@ -340,6 +346,8 @@ impl Editor {
             saved_at: 0,
             agent_host: Vec::new(),
             agent_new: None,
+            agent_rename: None,
+            renaming: None,
             loads: 0,
             wall_clock: default_wall_clock,
             frame_at: (0.0, 0.0),
@@ -2318,6 +2326,7 @@ impl Editor {
             || !self.agent_host.is_empty()
             || self.agent_render.is_some()
             || matches!(self.agent_new, Some((_, _, Some(_))))
+            || matches!(self.agent_rename, Some((_, Some(_))))
             || self.ui.toast_unshown()
             || self.scene.reshapes() != self.shape.0
             || !self.scene.map.dirty_bricks.is_empty()
@@ -2349,6 +2358,8 @@ impl Editor {
         !self.agent_host.is_empty()
             // An agent's New scene waits for the user's answer to its confirm.
             || matches!(self.agent_new, Some((_, _, None)))
+            // An agent's rename waits for the host (in the browser, the page) to answer.
+            || matches!(self.agent_rename, Some((_, None)))
             || self.gesture.is_some()
             || self.moving.is_some()
             || self.marquee.is_some()
@@ -2428,6 +2439,9 @@ impl Editor {
         }
         if name == vxr_mcp::live::SAVE || name == vxr_mcp::live::NEW_SCENE {
             return self.agent_file(conn, client, name).map(|r| r.map(Reply::from));
+        }
+        if name == vxr_mcp::live::RENAME_SCENE {
+            return self.agent_rename_scene(conn, args).map(|r| r.map(Reply::from));
         }
         let notice = self.agents.take_notices(conn);
         self.agents.camera = Some(self.look_camera());
@@ -2705,6 +2719,46 @@ impl Editor {
                 .call(&mut self.scene, conn, client, "scene_summary", &serde_json::json!({}))
                 .map(|t| format!("new scene\n{t}")),
         )
+    }
+
+    /// An agent's `rename_scene`: the window's own Rename (the file menu's Rename…, through
+    /// the host), answered once the host has renamed the file, its project and its place in
+    /// the library, or said why not.
+    fn agent_rename_scene(&mut self, conn: u64, args: &serde_json::Value) -> Option<Result<String, String>> {
+        match self.agent_rename.take() {
+            Some((c, Some(done))) if c == conn => {
+                return Some(done.map(|name| format!("renamed the scene to {name}")));
+            }
+            // Another agent's rename is under way, or this one's: it waits.
+            Some(pending) => {
+                self.agent_rename = Some(pending);
+                return None;
+            }
+            None => {}
+        }
+        if self.review.is_some() {
+            return Some(Err(
+                "edits wait for the user's review in vxr: rename_scene once they apply or discard them (review_status tells you)".into(),
+            ));
+        }
+        let Some(name) = args.get("name").and_then(|n| n.as_str()) else {
+            return Some(Err("rename_scene needs name: the scene's new name".into()));
+        };
+        if let Err(e) = vxr_core::files::scene_stem(name) {
+            return Some(Err(e));
+        }
+        self.ui.scene_rename_to = Some(name.into());
+        self.agent_host.push(Action::RenameScene);
+        self.agent_rename = Some((conn, None));
+        None
+    }
+
+    /// The host renamed the scene for an agent (or the user): how it went, for an agent's
+    /// `rename_scene` waiting on it.
+    pub fn agent_renamed(&mut self, done: Result<String, String>) {
+        if let Some((_, answer @ None)) = &mut self.agent_rename {
+            *answer = Some(done);
+        }
     }
 
     /// A resource a terminal agent reads, or None for a uri that names nothing. Under the

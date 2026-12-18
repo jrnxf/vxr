@@ -167,7 +167,7 @@ fn a_call_goes_over_the_socket_and_back() {
     let done = r["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "done").unwrap();
     assert!(done["description"].as_str().unwrap().contains("call done in the same answer"), "{done}");
     // Save and New scene are the window's own; opening a file is the user's, in its dialog.
-    assert!(names.contains(&"save") && names.contains(&"new_scene"));
+    assert!(names.contains(&"save") && names.contains(&"new_scene") && names.contains(&"rename_scene"));
     assert!(names.contains(&"look") && names.contains(&"render_settings") && names.contains(&"export"));
     for files_only in ["list_files", "open"] {
         assert!(!names.contains(&files_only), "{files_only} is files mode only");
@@ -180,6 +180,10 @@ fn a_call_goes_over_the_socket_and_back() {
     assert_eq!(t, r#"Claude Code ran paint {"slot":3}"#);
     assert_eq!(host.clients().iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), ["Claude Code"]);
     assert_eq!(tool(&host, &mut a, "paint", json!({"fail": true})), ("it failed".into(), true));
+    // The window's own tools go to the window with their arguments, as the edit tools do.
+    let (t, e) = tool(&host, &mut a, "rename_scene", json!({"name": "castle"}));
+    assert!(!e);
+    assert_eq!(t, r#"Claude Code ran rename_scene {"name":"castle"}"#);
 
     let r = answering(&host, || a.request("resources/read", json!({"uri": "vxr://scene/summary"})));
     assert_eq!(r["result"]["contents"][0]["text"], "summary");

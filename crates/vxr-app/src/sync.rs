@@ -196,6 +196,10 @@ enum Want {
         project: String,
         thumb: Option<Vec<u8>>,
     },
+    Rename {
+        project: String,
+        id: String,
+    },
     /// `from` is the open scene's project as the download was asked for.
     Download {
         project: String,
@@ -589,6 +593,24 @@ impl Library {
         self.send(Want::Upload { project: project.into(), thumb }, "PUT", path, headers, vox);
     }
 
+    /// Rename `project` in the library to its name here: its bytes and version stay. A
+    /// project not in the library yet, or with an upload in flight, waits: its upload carries
+    /// the name, or its answer sends this when the name changed since it went.
+    pub fn rename(&mut self, projects: &Projects, project: &str) {
+        let Some(user) = self.account.user() else { return };
+        let Some(p) = projects.get(project) else { return };
+        let Some(c) = p.library(&user.id) else { return };
+        if c.version.is_none() || self.uploading.contains_key(project) {
+            return;
+        }
+        let name = p.name.strip_suffix(".vox").unwrap_or(&p.name);
+        let headers = vec![("x-vxr-name", encode(name))];
+        let path = format!("/api/projects/{}", c.id);
+        self.uploaded.insert(c.id.clone(), u32::MAX);
+        let want = Want::Rename { project: project.into(), id: c.id.clone() };
+        self.send(want, "PATCH", path, headers, Vec::new());
+    }
+
     /// Whether opening `project` takes the library's copy: it has none here, or the library's
     /// is newer and this device has no edits of its own (a draft, a save not up yet, or one
     /// the library refused).
@@ -671,6 +693,9 @@ impl Library {
                         let path = format!("/api/projects/{}/thumb", c.id);
                         self.send(Want::GetThumb { project }, "GET", path, Vec::new(), Vec::new());
                     }
+                    for (project, name) in merged.renamed {
+                        events.push(Event::Renamed { project, name });
+                    }
                     for (project, name) in merged.kept {
                         events.push(Event::Renamed { project, name: name.clone() });
                         events.push(Event::Toast(format!(
@@ -706,6 +731,10 @@ impl Library {
                             }
                             if next.is_none() {
                                 events.push(Event::Toast(format!("Saved {name} to your library")));
+                                // Renamed while it went up: the library takes the new name.
+                                if r.name != name.strip_suffix(".vox").unwrap_or(&name) {
+                                    self.rename(projects, &project);
+                                }
                             }
                         }
                         self.list();
@@ -780,6 +809,29 @@ impl Library {
                 }
                 if let Some((vox, thumb)) = next {
                     self.upload(projects, &project, vox, thumb);
+                }
+            }
+            Want::Rename { project, id } => {
+                if !self.waiting.values().any(|w| matches!(w, Want::Rename { id: other, .. } if *other == id)) {
+                    self.uploaded.insert(id, self.lists);
+                }
+                match reply.status {
+                    200..300 => self.list(),
+                    401 => self.signed_out(projects, &mut events),
+                    // Deleted from the library since: the next list lets it go.
+                    404 => {}
+                    _ => {
+                        // The next save goes up with the name, as a save the library has not seen.
+                        projects.update(&project, |p| {
+                            if let Some(c) = &mut p.cloud {
+                                c.dirty = true;
+                            }
+                        });
+                        let name = projects.get(&project).map(|p| p.name.clone()).unwrap_or_default();
+                        events.push(Event::Toast(format!(
+                        "Renamed {name} on this device: the library could not be reached. It takes the name with the next save."
+                    )));
+                    }
                 }
             }
             Want::Download { project, reload, from } => {
@@ -1389,6 +1441,16 @@ impl FakeLibrary {
                 self.projects[i].thumb = call.body.clone();
                 Reply { status: 204, ..Reply::default() }
             }
+            ("PATCH", false, Some(i)) => {
+                let Some(name) = header("x-vxr-name").map(|n| n.replace("%20", " ")).filter(|n| !n.trim().is_empty())
+                else {
+                    return Self::json(400, serde_json::json!({ "error": "bad_name" }));
+                };
+                self.clock += 1000.0;
+                self.projects[i].name = name;
+                self.projects[i].updated = self.clock;
+                Self::json(200, serde_json::json!({ "project": Self::show(&self.projects[i]) }))
+            }
             ("PUT", false, _) => {
                 let name = header("x-vxr-name").unwrap_or("Untitled").replace("%20", " ");
                 let size = call.body.len() as u64;
@@ -1419,8 +1481,9 @@ impl FakeLibrary {
                         serde_json::json!({ "project": Self::show(&p) }),
                     );
                 }
-                if current.as_ref().is_some_and(|c| c.bytes == call.body) {
-                    return Self::json(200, serde_json::json!({ "project": Self::show(current.as_ref().unwrap()) }));
+                if let (Some(i), true) = (at, current.as_ref().is_some_and(|c| c.bytes == call.body)) {
+                    self.projects[i].name = name;
+                    return Self::json(200, serde_json::json!({ "project": Self::show(&self.projects[i]) }));
                 }
                 if !fits(self, 0) {
                     return Self::json(
@@ -1827,6 +1890,70 @@ mod tests {
         // The other device's version shows in the list as its own project, to download.
         let other = p.list().iter().find(|r| r.cloud.as_ref().is_some_and(|c| c.id == id && c.user == "u1"));
         assert!(other.is_some_and(|r| r.stub()));
+    }
+
+    #[test]
+    fn a_rename_goes_to_the_library_and_comes_back_from_another_device() {
+        let (_, mut p, mut s) = device();
+        let mut lib = FakeLibrary::signed_in("u1");
+        s.check();
+        lib.serve(&mut s, &mut p);
+        let id = save(&mut p, &mut s, "island.vox", vox(1));
+        // Renamed while its upload is in flight: the upload's answer sends the name.
+        p.update(&id, |r| r.name = "harbour.vox".into());
+        s.rename(&p, &id);
+        assert_eq!(s.out.len(), 1, "only the upload so far");
+        lib.serve(&mut s, &mut p);
+        assert_eq!((lib.projects[0].name.as_str(), lib.projects[0].version.as_str()), ("harbour", "v1"));
+
+        p.update(&id, |r| r.name = "dawn.vox".into());
+        s.rename(&p, &id);
+        let call = s.take_out().remove(0);
+        assert_eq!((call.method, &call.headers[0]), ("PATCH", &("x-vxr-name", "dawn".into())));
+        assert!(call.body.is_empty());
+        s.out.push(call);
+        lib.serve(&mut s, &mut p);
+        assert_eq!((lib.projects[0].name.as_str(), lib.projects[0].version.as_str()), ("dawn", "v1"));
+
+        // Out of reach: the next upload carries the name.
+        p.update(&id, |r| r.name = "noon.vox".into());
+        s.rename(&p, &id);
+        let call = s.take_out().remove(0);
+        let events = s.answer(call.id, Reply::default(), &mut p);
+        assert!(matches!(&events[..], [Event::Toast(t)] if t.contains("next save")), "{events:?}");
+        assert!(p.get(&id).unwrap().cloud.as_ref().unwrap().dirty);
+
+        // Another device renames it: the copy here takes the name.
+        p.update(&id, |r| r.cloud.as_mut().unwrap().dirty = false);
+        lib.projects[0].name = "dusk".into();
+        s.list();
+        let events = lib.serve(&mut s, &mut p);
+        assert!(events.contains(&Event::Renamed { project: id.clone(), name: "dusk".into() }), "{events:?}");
+        assert_eq!(p.get(&id).unwrap().name, "dusk");
+    }
+
+    #[test]
+    fn a_list_from_before_a_rename_keeps_the_new_name() {
+        let (_, mut p, mut s) = device();
+        let mut lib = FakeLibrary::signed_in("u1");
+        s.check();
+        lib.serve(&mut s, &mut p);
+        let id = save(&mut p, &mut s, "island.vox", vox(1));
+        lib.serve(&mut s, &mut p);
+        s.list();
+        let list = s.take_out().remove(0);
+        let stale = lib.answer(&list);
+        p.update(&id, |r| r.name = "harbour.vox".into());
+        s.rename(&p, &id);
+        let patch = s.take_out().remove(0);
+        // The list from before the rename answers first, with the old name.
+        let events = s.answer(list.id, stale, &mut p);
+        assert!(!events.iter().any(|e| matches!(e, Event::Renamed { .. })), "{events:?}");
+        assert_eq!(p.get(&id).unwrap().name, "harbour.vox");
+        // Out of reach: the next save carries the new name.
+        let events = s.answer(patch.id, Reply::default(), &mut p);
+        assert!(matches!(&events[..], [Event::Toast(t)] if t.contains("Renamed harbour.vox")), "{events:?}");
+        assert!(p.get(&id).unwrap().cloud.as_ref().unwrap().dirty);
     }
 
     #[test]

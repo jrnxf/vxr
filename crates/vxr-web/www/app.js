@@ -214,6 +214,41 @@ async function saveVox(id, name, bytes) {
     app.save_failed(e.name === 'AbortError' ? '' : e.message || String(e));
   }
 }
+// Save As: always a new file from the picker, kept under the new project's id.
+async function saveVoxAs(id, name, bytes) {
+  try {
+    const handle = await showSaveFilePicker({ suggestedName: name, types: VOX_TYPES });
+    await window.vxrProjects.put('files/' + id, handle);
+    if (!(await allowed(handle, 'readwrite'))) throw new Error('the browser was not allowed to write it');
+    const w = await handle.createWritable();
+    await w.write(bytes);
+    await w.close();
+    app.saved(handle.name);
+  } catch (e) {
+    app.save_failed(e.name === 'AbortError' ? '' : e.message || String(e));
+  }
+}
+// Rename the file behind a project's handle in its folder. FileSystemHandle.move(name) is in
+// Chrome and Edge for files the user picked; elsewhere Save as writes it under a new name.
+async function renameFile(id, name) {
+  try {
+    const handle = await window.vxrProjects.get('files/' + id).catch(() => null);
+    if (!(handle instanceof FileSystemFileHandle)) throw new Error('this browser no longer keeps its file');
+    if (typeof handle.move !== 'function') {
+      throw new Error('this browser cannot rename a file on disk: use Save as… to write it under a new name');
+    }
+    if (!(await allowed(handle, 'readwrite'))) throw new Error('the browser was not allowed to rename it');
+    await handle.move(name);
+    await window.vxrProjects.put('files/' + id, handle);
+    app.renamed(handle.name);
+  } catch (e) {
+    // Chrome refuses to move onto a file the page holds no write access to, so a file of
+    // that name already there is never replaced.
+    const why = ['NoModificationAllowedError', 'InvalidModificationError', 'NotAllowedError'].includes(e.name)
+      ? `the browser did not allow it (a file named ${name} may already be there)` : e.message || String(e);
+    app.rename_failed(why);
+  }
+}
 async function openProject(id, name) {
   try {
     const v = await window.vxrProjects.get('files/' + id);
@@ -508,6 +543,8 @@ window.vxrHost = {
   },
   hasHandles: handles,
   saveVox: (id, name, bytes) => saveVox(id, name, bytes.slice()),
+  saveVoxAs: (id, name, bytes) => saveVoxAs(id, name, bytes.slice()),
+  renameFile,
   openProject,
   storeGet(key) {
     window.vxrProjects.get(key).catch(() => null)
