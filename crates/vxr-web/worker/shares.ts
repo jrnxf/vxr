@@ -336,7 +336,7 @@ export async function publicShare(req: Request, env: Env, rest: string): Promise
   const main =
     `<h1>${name}</h1>` +
     `<voxel-scene src="/s/${r.id}.vox?v=${v}" alt="${name}">${poster ? `<img src="${poster}" alt="">` : ''}</voxel-scene>` +
-    `<div class="bar"><span class="hint">Drag or use the arrow keys to turn it.</span><span class="actions">${actions}</span></div>`;
+    `<div class="bar"><span class="hint">Drag or use the arrow keys to turn it. Pinch to zoom.</span><span class="actions">${actions}</span></div>`;
   const report = env.REPORT_EMAIL
     ? ` · <a href="mailto:${esc(env.REPORT_EMAIL)}?subject=${esc(encodeURIComponent(`Report a vxr scene: ${link}`))}">Report</a>`
     : '';
