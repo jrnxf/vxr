@@ -19,7 +19,7 @@
     "preact": "11.1.1"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "1.4.5",
+    "@cloudflare/vitest-plugin": "1.13.0",
     "@cloudflare/workers-types": "5.20261019.1",
     "@preact/preset-vite": "2.10.6",
     "@types/node": "24.19.2",
@@ -29,6 +29,6 @@
     "typescript": "5.9.3",
     "vite": "8.3.5",
     "vitest": "4.1.12",
-    "wrangler": "4.151.2"
+    "wrangler": "4.176.0"
   }
 }
