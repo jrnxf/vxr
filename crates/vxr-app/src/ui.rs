@@ -3288,7 +3288,7 @@ impl Hybrid {
         }
     }
 
-    // The file menu under the scene name: New, Open, Save, Save a copy, then the exports,
+    // The file menu under the scene name: New, Open, Save, Save as, Save a copy, Rename, then the exports,
     // each with its key or what it writes. A row runs its action and closes the menu; so do
     // Escape and a click outside.
     fn file_menu(&mut self, ctx: &Context) {
