@@ -4,7 +4,7 @@ name: CI
 # released: the repo's local gate (fmt, clippy, the wasm build, cargo test) with the GPU tests
 # running for real on Mesa's software Vulkan (lavapipe), and the headless `--shot` run of the
 # editor's UI. release.yml calls this workflow for a tag, so a release builds only a tested commit.
-# The UI run takes about half an hour, so on a pull request it runs only when the change can affect
+# The UI run takes about 50 minutes, so on a pull request it runs only when the change can affect
 # it (see the scope step of `shot`); a push to main and a call from release.yml always run it.
 on:
   pull_request:
@@ -76,10 +76,11 @@ jobs:
   # samples, so a slow software GPU takes longer and cannot fail a step on timing.
   # On a pull request the steps after `scope` run only when the PR changes a file the run builds or
   # loads; otherwise the job still reports a pass, quickly, so it can stay a required check.
+  # On main the job takes 48 to 57 minutes (December 2026), so the limit leaves room for new steps.
   shot:
     name: UI checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       VXR_SHOT_SAMPLES: "1"
     steps:
