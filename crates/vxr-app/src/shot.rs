@@ -49,11 +49,7 @@ impl Shot {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let mut ed = Editor::new(gpu, scene, name, FORMAT, (w, h), ppp, crate::native::fonts())?;
-        // Stand-ins named as the viewer's files: the real ones are checked in a browser.
-        ed.embed_viewer = Some(Box::new(|| {
-            Ok(Some(vxr_app::files::EMBED_VIEWER.iter().map(|n| (n.to_string(), n.as_bytes().to_vec())).collect()))
-        }));
+        let ed = Editor::new(gpu, scene, name, FORMAT, (w, h), ppp, crate::native::fonts())?;
         Ok(Self { ed, target, time: 0.0, host: Vec::new(), system: None, copied: None })
     }
 
@@ -1221,19 +1217,25 @@ impl Platform for Fake {
 /// The Embed command: the file menu's row and Cmd-K ask the host and put the tag on the
 /// clipboard in the same frame; the host traces the poster from the viewer's first view at
 /// the tag's shape and then writes the folder: the page, the scene as a brick scene file
-/// that reads back as the scene, the lit poster and the viewer's files. A build without
-/// the viewer, an empty scene and a cancelled dialog each write nothing and say why.
+/// that reads back as the scene and the lit poster, with the tag loading the hosted viewer.
+/// An empty scene and a cancelled dialog each write nothing and say why.
 fn embed_export(dir: &Path) -> Result<(), String> {
-    use vxr_app::files::{EMBED_POSTER, embed_snippet};
+    use vxr_app::files::{EMBED_LOADER, EMBED_POSTER, embed_snippet};
     let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
     let mut s = Shot::new(house(), "my house.vox", 2.0)?;
     s.frames(2);
     s.ed.ui.render = vxr_app::render::RenderSettings { spp: 0, ..Default::default() };
-    let tag = embed_snippet("my house.vox");
+    let tag = embed_snippet("my house.vox", EMBED_LOADER);
     s.open_file_row("export-embed")?;
     check(
-        s.host.contains(&Action::Embed) && !s.ed.ui.file_menu && s.copied.as_deref() == Some(tag.as_str()),
-        format!("the file menu's Embed row asks the host and puts the tag on the clipboard ({:?})", s.copied),
+        s.host.contains(&Action::Embed)
+            && !s.ed.ui.file_menu
+            && s.copied.as_deref() == Some(tag.as_str())
+            && tag.starts_with("<script src=\"https://vxr.jrnxf.co/embed/v1/voxel-scene.js\""),
+        format!(
+            "the file menu's Embed row asks the host and puts the tag, with the hosted viewer, on the clipboard ({:?})",
+            s.copied
+        ),
     )?;
     s.host.clear();
     s.copied = None;
@@ -1244,16 +1246,6 @@ fn embed_export(dir: &Path) -> Result<(), String> {
         s.host.contains(&Action::Embed) && s.copied.as_deref() == Some(tag.as_str()),
         "Cmd-K Embed does the same".into(),
     )?;
-
-    let mut p = Fake::default();
-    let viewer = s.ed.embed_viewer.replace(Box::new(|| Err("this build has no embed viewer".into())));
-    run_action(&mut s.ed, &mut p, Action::Embed);
-    s.frames(2);
-    check(
-        s.ed.export.is_none() && s.ed.ui.toast_text() == Some("Could not embed: this build has no embed viewer"),
-        format!("a build without the viewer traces nothing and says so ({:?})", s.ed.ui.toast_text()),
-    )?;
-    s.ed.embed_viewer = viewer;
 
     let mut p = Fake::default();
     s.host.clear();
@@ -1291,18 +1283,9 @@ fn embed_export(dir: &Path) -> Result<(), String> {
     let names: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
     check(
         folder == "my-house-embed"
-            && names
-                == [
-                    "index.html",
-                    "my-house.vxrb",
-                    "my-house.png",
-                    "voxel-scene.js",
-                    "vxr_embed.js",
-                    "vxr_embed_bg.wasm",
-                    "licenses.txt",
-                ]
-            && s.ed.ui.toast_text() == Some("Saved my-house-embed (7 files). Its index.html shows the tag to paste."),
-        format!("the folder my-house-embed holds the page, the scene, the poster and the viewer ({names:?})"),
+            && names == ["index.html", "my-house.vxrb", "my-house.png"]
+            && s.ed.ui.toast_text() == Some("Saved my-house-embed (3 files). Its index.html shows the tag to paste."),
+        format!("the folder my-house-embed holds the page, the scene and the poster, and no viewer ({names:?})"),
     )?;
     let page = String::from_utf8_lossy(&files[0].1);
     check(
@@ -9668,13 +9651,6 @@ fn agents_look_render(
 
     // The embed folder, as the Embed command makes it, but into Downloads and with the tag
     // in the answer instead of on the user's clipboard.
-    let viewer = s.ed.embed_viewer.replace(Box::new(|| Err("this build has no embed viewer".into())));
-    let (t, e) = s.agent_call(live, claude, "export", json!({"kind": "embed"}));
-    check(
-        e && t.contains("could not embed: this build has no embed viewer") && s.ed.export.is_none(),
-        format!("without the viewer an agent's embed traces nothing and says why: {t}"),
-    )?;
-    s.ed.embed_viewer = viewer;
     s.copied = None;
     s.host.clear();
     let before = names(downloads);
@@ -9690,33 +9666,16 @@ fn agents_look_render(
     let answer: Value = serde_json::from_str(&t).unwrap_or_default();
     let listed: Vec<&str> = answer["exported"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     check(
-        !e && names(&folder)
-            == [
-                "house.png",
-                "house.vxrb",
-                "index.html",
-                "licenses.txt",
-                "voxel-scene.js",
-                "vxr_embed.js",
-                "vxr_embed_bg.wasm",
-            ]
-            && listed
-                == [
-                    "index.html",
-                    "house.vxrb",
-                    "house.png",
-                    "voxel-scene.js",
-                    "vxr_embed.js",
-                    "vxr_embed_bg.wasm",
-                    "licenses.txt",
-                ]
-                .map(path)
+        !e && names(&folder) == ["house.png", "house.vxrb", "index.html"]
+            && listed == ["index.html", "house.vxrb", "house.png"].map(path)
             && shown == s.voxels()
             && poster == vxr_app::files::EMBED_POSTER
-            && answer["what"].as_str().is_some_and(|w| w.contains(&vxr_app::files::embed_snippet("house.vox"))),
+            && answer["what"]
+                .as_str()
+                .is_some_and(|w| w.contains(&vxr_app::files::embed_snippet("house.vox", vxr_app::files::EMBED_LOADER))),
         format!(
             "an embed export answers once its poster is traced: the folder house-embed in Downloads with the \
-             scene ({shown} voxels), a {poster:?} poster and the viewer, and the tag in the answer: {t}"
+             scene ({shown} voxels) and a {poster:?} poster, and the tag with the hosted viewer in the answer: {t}"
         ),
     )?;
     let loose: Vec<String> = names(downloads).into_iter().filter(|n| !before.contains(n)).collect();

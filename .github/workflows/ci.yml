@@ -86,7 +86,7 @@ jobs:
       # The fewest `ok` steps a run may print: the count of the last run on main on this runner
       # (a Mac prints one more). Raise it in the pull request that adds steps, so a change that
       # drops steps without a failure cannot pass.
-      SHOT_FLOOR: "1130"
+      SHOT_FLOOR: "1128"
     steps:
       # The pull request's checkout is its merge into the base, so HEAD^1 is the base and two
       # commits of history are enough to list what the PR changes.

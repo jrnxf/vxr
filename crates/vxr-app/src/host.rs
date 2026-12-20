@@ -390,29 +390,13 @@ pub fn run_action(ed: &mut Editor, p: &mut dyn Platform, action: Action) {
             }
         }
         Action::Embed => {
-            // Asked before the picture is traced: a build without the viewer says so at
-            // once, and a browser starts fetching it now.
-            match ed.viewer() {
-                Ok(_) => {
-                    let _ = ed.start_embed();
-                }
-                Err(e) => toast(ed, format!("Could not embed: {e}")),
-            }
+            let _ = ed.start_embed();
         }
         Action::Embedded => {
             let Some(poster) = ed.embedded.take() else { return };
-            let viewer = match ed.viewer() {
-                Ok(Some(viewer)) => viewer,
-                Ok(None) => {
-                    // Still on their way: the page asks again when they land.
-                    ed.embedded = Some(poster);
-                    return;
-                }
-                Err(e) => return toast(ed, format!("Could not embed: {e}")),
-            };
             let name = &ed.ui.scene_name;
             let folder = format!("{}-embed", crate::files::embed_stem(name));
-            let written = crate::files::embed_files(&ed.scene, name, poster, viewer)
+            let written = crate::files::embed_files(&ed.scene, name, poster, &ed.embed_loader)
                 .and_then(|files| Ok((p.save_folder(&folder, &files)?, files.len())));
             match written {
                 Ok((Some(name), files)) => {

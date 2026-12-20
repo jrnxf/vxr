@@ -1,39 +1,10 @@
-//! The desktop side of the Embed command: where the viewer's files are, and the folder an
-//! embed is written as. The folder's contents come from `vxr_core::files::embed_files`.
+//! The desktop side of the Embed command: the folder an embed is written as. The folder's
+//! contents come from `vxr_core::files::embed_files`; its tag loads the viewer from
+//! vxr.jrnxf.co, so the app carries no viewer files.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::files::{EMBED_VIEWER, File, write_new};
-
-/// The folder with the embed viewer's files: `VXR_EMBED` if set, else
-/// `Contents/Resources/embed` when the binary runs from `vxr.app` (`crates/vxr-app/bundle`),
-/// else `crates/vxr-embed/dist` in this checkout (`crates/vxr-embed/build` makes it).
-pub fn dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("VXR_EMBED") {
-        return dir.into();
-    }
-    let bundled = std::env::current_exe()
-        .and_then(std::fs::canonicalize)
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/embed")))
-        .filter(|dir| dir.is_dir());
-    bundled.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../vxr-embed/dist"))
-}
-
-/// The viewer's files from `dir`, or what to do when one is not there.
-pub fn viewer(dir: &Path) -> Result<Vec<File>, String> {
-    EMBED_VIEWER
-        .iter()
-        .map(|name| {
-            let bytes = std::fs::read(dir.join(name)).map_err(|_| {
-                format!(
-                    "this build has no embed viewer ({name} is missing). From a checkout, run crates/vxr-embed/build"
-                )
-            })?;
-            Ok((name.to_string(), bytes))
-        })
-        .collect()
-}
+use crate::files::{File, write_new};
 
 /// Write `files` into a new folder under `parent`: `name`, or `name-1` and so on when that
 /// is taken, so an embed never replaces a folder already there. Returns the folder's name.

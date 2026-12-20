@@ -87,9 +87,6 @@ enum CamDrag {
     Pan,
 }
 
-/// Where a host finds the embed viewer's files (see [`Editor::viewer`]).
-pub type ViewerSource = Box<dyn FnMut() -> Result<Option<Vec<crate::files::File>>, String>>;
-
 pub struct Editor {
     pub gpu: Gpu,
     pub scene: Scene,
@@ -197,8 +194,9 @@ pub struct Editor {
     /// The cells [`Editor::agent_files`] were made from, when they are an export of the
     /// agent's selection only.
     pub agent_selection: Option<Vec<[i32; 3]>>,
-    /// Where the embed viewer's files come from, set by the host ([`Editor::viewer`]).
-    pub embed_viewer: Option<ViewerSource>,
+    /// The embed viewer's loader that an embed's tag names: [`crate::files::EMBED_LOADER`],
+    /// or the browser editor's own site (`/embed/v1/voxel-scene.js` on its origin).
+    pub embed_loader: String,
     /// Export sizes this GPU can render.
     export_fits: [bool; 4],
     /// The scene's map replacements and origin the GPU map was built at (see `Scene::reshapes`).
@@ -366,7 +364,7 @@ impl Editor {
             agent_poster: None,
             agent_folder: None,
             agent_selection: None,
-            embed_viewer: None,
+            embed_loader: crate::files::EMBED_LOADER.to_string(),
             export_fits: [false; 4],
             shape: (0, [0; 3]),
             last_object: None,
@@ -2137,7 +2135,7 @@ impl Editor {
                     // The tag goes on the clipboard with this frame's output, so a browser
                     // takes it inside the click that asked (a later write can be refused).
                     if self.scene.map.voxels > 0 {
-                        copy = Some(crate::files::embed_snippet(&self.ui.scene_name));
+                        copy = Some(crate::files::embed_snippet(&self.ui.scene_name, &self.embed_loader));
                     }
                     host.push(Action::Embed);
                 }
@@ -2586,9 +2584,6 @@ impl Editor {
                 if self.export.is_some() {
                     return Err("a render is already running in vxr: call again once it is done".into());
                 }
-                // Asked before the poster is traced: a build without the viewer says so at
-                // once, and a browser starts fetching it now.
-                self.viewer().map_err(|e| format!("could not embed: {e}"))?;
                 self.start_embed_poster().map_err(|e| format!("could not embed: {e}"))?;
                 self.agent_render = Some(conn);
                 self.agent_rendered = None;
@@ -2607,28 +2602,18 @@ impl Editor {
         }
     }
 
-    /// The embed viewer's files, named as [`crate::files::EMBED_VIEWER`], which an embed
-    /// folder carries: at once, or None while they are on their way (a browser fetches them
-    /// from the site the first time). An error says why this build or page has none.
-    pub fn viewer(&mut self) -> Result<Option<Vec<crate::files::File>>, String> {
-        match &mut self.embed_viewer {
-            Some(source) => source(),
-            None => Err("there is no embed viewer here".into()),
-        }
-    }
-
     /// An agent's embed folder into [`Editor::agent_files`], and what it is.
-    fn agent_embed(&mut self, poster: Vec<u8>, viewer: Vec<crate::files::File>) -> Result<String, String> {
+    fn agent_embed(&mut self, poster: Vec<u8>) -> Result<String, String> {
         let name = self.ui.scene_name.clone();
-        self.agent_files = crate::files::embed_files(&self.scene, &name, poster, viewer)
+        self.agent_files = crate::files::embed_files(&self.scene, &name, poster, &self.embed_loader)
             .map_err(|e| format!("could not embed: {e}"))?;
         self.agent_folder = Some(format!("{}-embed", crate::files::embed_stem(&name)));
         let (w, h) = crate::files::EMBED_POSTER;
         Ok(format!(
             "an embed folder: its index.html, served over HTTP, shows the scene live. A page shows it with \
-             the folder's other files beside it and this tag:\n{}\nThe poster is {w} x {h} pixels, path-traced \
-             at {} samples per pixel",
-            crate::files::embed_snippet(&name),
+             the folder's scene file and poster beside it and this tag, which loads the viewer from vxr.jrnxf.co:\n{}\n\
+             The poster is {w} x {h} pixels, path-traced at {} samples per pixel",
+            crate::files::embed_snippet(&name, &self.embed_loader),
             self.ui.render.samples()
         ))
     }
@@ -2643,15 +2628,7 @@ impl Editor {
     pub fn take_agent_render(&mut self) -> Option<Result<String, String>> {
         self.agent_render?;
         if let Some(poster) = self.agent_poster.take() {
-            match self.viewer() {
-                Ok(Some(viewer)) => self.agent_rendered = Some(self.agent_embed(poster, viewer)),
-                // Still on their way: the answer waits for them.
-                Ok(None) => {
-                    self.agent_poster = Some(poster);
-                    return None;
-                }
-                Err(e) => self.agent_rendered = Some(Err(format!("could not embed: {e}"))),
-            }
+            self.agent_rendered = Some(self.agent_embed(poster));
         }
         let r = self.agent_rendered.take().or_else(|| {
             self.export.is_none().then(|| {

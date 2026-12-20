@@ -10,7 +10,7 @@ Verify each point before acting on it.
 
 - [ ] Remove or merge filler tests: the duplicated `a_missing_cli_says_how_to_add_by_hand` in `crates/vxr-app/src/pair.rs` and `setup.rs` (fold the near-identical code too), `neutral_keeps_the_shipped_tokens` and the default check in `theme.rs`, the easing-curve tests in `ui/account.rs`, the `send_budget` comparison in `courier.rs`, and the two one-literal wrappers in `crates/vxr-render/tests/render.rs`.
 - [ ] Loud skips: GPU tests without an adapter and island tests without the island must say they skipped. Keep CI's `VXR_REQUIRE_GPU=1` and add the same hard requirement for the island.
-- [x] A floor on the `--shot` step count in CI: the UI checks job fails when the `ok` count drops below `SHOT_FLOOR` in `.github/workflows/ci.yml` (1130 on the Linux runner; a Mac prints 1131). Raise it in the pull request that adds steps. The browser check (618) has no floor until it runs in CI.
+- [x] A floor on the `--shot` step count in CI: the UI checks job fails when the `ok` count drops below `SHOT_FLOOR` in `.github/workflows/ci.yml` (1128 on the Linux runner; a Mac prints 1129). Raise it in the pull request that adds steps, and lower it only where a pull request removes steps on purpose. The browser check (618) has no floor until it runs in CI.
 - [ ] Direct tests, each proven by breaking the code: `line_cells`, `ball_cells` and `box_cells` in `crates/vxr-core/src/tools.rs` (property tests), `history.rs` (random edit, undo and redo against a model), `room_for` and `split_error` at the size limits, `world_blocks` at the 256 boundary, and `validate` and `set_layers` in `crates/vxr-vox/src/tree.rs` against hostile trees.
 - [ ] `unwrap` and `expect` on input from files, sockets or provider JSON: `crates/vxr-ai/src/chat.rs`, `crates/vxr-core/src/world.rs`, `scene.world().expect(...)` in `crates/vxr-ops/src/session.rs` and the readback in `crates/vxr-render/src/gpu.rs`. Return an error where outside input can reach it. Otherwise leave a one-line comment that says why it cannot.
 - [ ] A long fuzz run (about 20 minutes across cores) on the open path. Add each finding as a regression test.
@@ -48,6 +48,7 @@ Verify each point before acting on it.
 - [ ] Wire the Linux tarball into `release.yml` once it exists.
 - [ ] Workers Builds follows the `release` branch: the `vxr` Worker's production branch is `release`, and the `vxr-preview` trigger excludes `release` instead of `main` (`docs/deploy.md`, step 5). Until then every merge to `main` still goes live, and the release job's push to `release` deploys nothing.
 - [ ] Optional: a ruleset on `release` that blocks deletion and force-pushes. No ruleset covers `release` today, and the release job only fast-forwards it.
+- [ ] The hosted embed viewer in the privacy page: a page with an embed loads the viewer from vxr.jrnxf.co, so each of its visitors sends vxr.jrnxf.co a request. vxr has no privacy page yet; `docs/specs/launch-review/issues/05-privacy-page-and-data-cleanup.md` plans `/privacy` and has a box for this.
 
 ## Open owner decisions
 

@@ -360,7 +360,7 @@ export async function publicShare(req: Request, env: Env, rest: string): Promise
   const v = encodeURIComponent(r.rev);
   const poster = r.poster ? `/s/${r.id}.png?v=${v}` : '';
   const head = [
-    '<script src="/embed/voxel-scene.js" defer></script>',
+    '<script src="/embed/v1/voxel-scene.js" defer></script>',
     `<meta property="og:title" content="${name}">`,
     '<meta property="og:description" content="A voxel scene made in vxr. Drag to turn it.">',
     '<meta property="og:type" content="website">',

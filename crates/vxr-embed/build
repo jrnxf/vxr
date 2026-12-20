@@ -2,7 +2,8 @@
 # Build the embed viewer into crates/vxr-embed/dist/ (git-ignored): the three files a page
 # with a <voxel-scene> tag needs, side by side.
 #
-#   voxel-scene.js      the loader that defines the element (the one script a page includes)
+#   voxel-scene.js      the loader that defines the element (the one script a page includes),
+#                       stamped with a hash of the other two, which it fetches as ?v=<hash>
 #   vxr_embed.js        the wasm-bindgen glue, fetched when an element first comes on screen
 #   vxr_embed_bg.wasm   the viewer (profile embed, wasm-opt -O3)
 #
@@ -24,14 +25,20 @@ run wasm-bindgen --target web --no-typescript --out-dir "$dist" target/wasm32-un
 run wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
   --enable-mutable-globals --enable-reference-types --strip-debug --strip-producers \
   -o "$dist/vxr_embed_bg.wasm" "$dist/vxr_embed_bg.wasm"
-cp "$here/web/voxel-scene.js" "$dist/"
-# The notices of the crates in the wasm: a fourth file, copied wherever the viewer goes. It is
-# not in the size budget below, since no page loads it.
+# The notices of the crates in the wasm: a fourth file, served beside the viewer at
+# /embed/v1/licenses.txt. It is not in the size budget below, since no page loads it.
 "$root/crates/vxr-web/notices" vxr-embed "$dist/licenses.txt"
 run node --input-type=module -e "
 import fs from 'node:fs';
 import zlib from 'node:zlib';
-const [dist, budget] = process.argv.slice(1);
+import crypto from 'node:crypto';
+const [dist, budget, loader] = process.argv.slice(1);
+const hash = crypto.createHash('sha256');
+for (const f of ['vxr_embed.js', 'vxr_embed_bg.wasm']) hash.update(fs.readFileSync(dist + '/' + f));
+const js = fs.readFileSync(loader, 'utf8');
+const line = \"const BUILD = 'dev';\";
+if (js.split(line).length !== 2) throw new Error('voxel-scene.js has no ' + line);
+fs.writeFileSync(dist + '/voxel-scene.js', js.replace(line, \"const BUILD = '\" + hash.digest('hex').slice(0, 16) + \"';\"));
 let total = 0;
 for (const f of ['vxr_embed_bg.wasm', 'vxr_embed.js', 'voxel-scene.js']) {
   const raw = fs.readFileSync(dist + '/' + f);
@@ -44,4 +51,4 @@ if (total > +budget) {
   console.error('FAIL the embed is ' + total + ' B brotli, over its budget of ' + budget + ' B');
   process.exit(1);
 }
-" "$dist" "$budget"
+" "$dist" "$budget" "$here/web/voxel-scene.js"
