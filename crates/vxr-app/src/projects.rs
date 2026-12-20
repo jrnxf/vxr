@@ -167,6 +167,8 @@ pub struct Merged {
     pub thumbs: Vec<String>,
     /// The projects kept here as conflicted copies, with their new names.
     pub kept: Vec<(String, String)>,
+    /// The projects another device renamed, with their new names.
+    pub renamed: Vec<(String, String)>,
 }
 
 /// A scene opened or made here.
@@ -753,10 +755,17 @@ impl Projects {
         {
             return id.clone();
         }
-        let now = self.store.now();
         let id = self.store.new_id();
+        self.add(&id, name);
+        self.set_current(Some(id.clone()));
+        id
+    }
+
+    /// A new project `id`, named `name`, with nothing kept for it yet.
+    fn add(&mut self, id: &str, name: &str) {
+        let now = self.store.now();
         self.index.projects.push(Project {
-            id: id.clone(),
+            id: id.into(),
             name: name.into(),
             path: None,
             handle: false,
@@ -770,8 +779,47 @@ impl Projects {
             draft: None,
             cloud: None,
         });
-        self.set_current(Some(id.clone()));
-        id
+    }
+
+    /// An id for a project made later: Save As writes the new file (in the browser, keeps
+    /// its handle or copy under this id) before [`Projects::saved_as`] makes the project.
+    pub fn new_id(&mut self) -> String {
+        self.store.new_id()
+    }
+
+    /// Save As wrote the scene to a new file: the open scene is project `id` now, named
+    /// `name`, which [`Projects::saved`] then fills in. The project it leaves keeps its file as
+    /// last saved, and loses its draft, as those edits are in the new file; one with nothing
+    /// else to open it from goes.
+    pub fn saved_as(&mut self, id: &str, name: &str) {
+        self.refresh();
+        if let Some(old) = self.current.clone().filter(|old| old != id) {
+            self.drop_draft(&old);
+        }
+        if self.get(id).is_none() {
+            self.add(id, name);
+        }
+        self.set_current(Some(id.into()));
+        self.keep();
+    }
+
+    /// Whether another project than `id` on this device is named `name`, ignoring case and a
+    /// `.vox` end: a scene renamed to it would be two of the same name in the list.
+    pub fn name_taken(&self, id: &str, name: &str) -> bool {
+        let stem = |n: &str| n.strip_suffix(".vox").unwrap_or(n).to_lowercase();
+        self.index.projects.iter().any(|p| p.id != id && stem(&p.name) == stem(name))
+    }
+
+    /// Project `id` was renamed to `name`, its file moved to `path` when it has one.
+    pub fn renamed(&mut self, id: &str, name: &str, path: Option<&Path>) {
+        self.refresh();
+        if let Some(p) = self.get_mut(id) {
+            p.name = name.into();
+            if let Some(path) = path {
+                p.path = Some(path.to_path_buf());
+            }
+        }
+        self.keep();
     }
 
     /// Called each frame with the history `position`, the position of the last save and the
@@ -1049,6 +1097,13 @@ impl Projects {
                     merged.kept.push((p.id.clone(), p.name.clone()));
                 } else {
                     c.latest = Some(r.version.clone());
+                    // Renamed on another device: a project with no file of its own here takes
+                    // the name, unless it has a save of its own still to go up.
+                    let stem = p.name.strip_suffix(".vox").unwrap_or(&p.name);
+                    if !stub && !c.dirty && p.path.is_none() && !p.handle && stem != r.name {
+                        p.name = r.name.clone();
+                        merged.renamed.push((p.id.clone(), p.name.clone()));
+                    }
                     if stub {
                         p.name = r.name.clone();
                         p.edited = p.edited.max(updated);
@@ -1500,6 +1555,37 @@ mod tests {
         p.write_draft("tower.vox", b"more", None, 4);
         p.drop_draft(&id);
         assert_eq!(p.list().len(), 1);
+    }
+
+    #[test]
+    fn save_as_moves_the_scene_to_a_new_project_and_leaves_the_old_file() {
+        let (m, mut p) = memory();
+        let old = p.opened("castle.vox", Some(Path::new("/home/user/castle.vox")), None, Some(500.0), false, 0);
+        p.write_draft("castle.vox", b"edits", None, 2);
+        let id = p.new_id();
+        assert!(p.get(&id).is_none(), "nothing is made until the new file is written");
+        p.saved_as(&id, "keep.vox");
+        p.saved("keep.vox", Some(Path::new("/home/user/keep.vox")), false, 0, 2);
+        assert_eq!(p.current.as_deref(), Some(id.as_str()));
+        let (a, b) = (p.get(&old).unwrap(), p.get(&id).unwrap());
+        assert_eq!((a.name.as_str(), a.path.as_deref()), ("castle.vox", Some(Path::new("/home/user/castle.vox"))));
+        assert!(
+            a.draft.is_none() && !m.files.borrow().contains_key(&draft_key(&old)),
+            "its edits went to the new file"
+        );
+        assert_eq!((b.name.as_str(), b.path.as_deref()), ("keep.vox", Some(Path::new("/home/user/keep.vox"))));
+        // A scene never saved has nothing left once it is saved as a file.
+        p.write_draft("keep.vox", b"more", None, 3);
+        let first = p.new_id();
+        p.saved_as(&first, "Untitled");
+        p.write_draft("Untitled", b"draft", None, 4);
+        let next = p.new_id();
+        p.saved_as(&next, "b.vox");
+        assert!(p.get(&first).is_none());
+        // Names are told apart ignoring case and .vox.
+        assert!(p.name_taken(&next, "CASTLE") && !p.name_taken(&old, "castle.vox"));
+        p.renamed(&old, "fort.vox", Some(Path::new("/home/user/fort.vox")));
+        assert_eq!(p.get(&old).unwrap().path.as_deref(), Some(Path::new("/home/user/fort.vox")));
     }
 
     #[test]
