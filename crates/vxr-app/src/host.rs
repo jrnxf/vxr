@@ -606,8 +606,12 @@ pub fn saved(ed: &mut Editor, p: &mut dyn Platform, saved: Saved, position: u64)
 /// leaves keeps its file as last saved.
 fn save_as(ed: &mut Editor, p: &mut dyn Platform, name: Option<String>) {
     let ctx = ed.ctx.clone();
-    let bytes = match vox_bytes(&ed.scene) {
-        Ok(b) => b,
+    let bytes = match vox_bytes_noted(&ed.scene) {
+        Ok((b, note)) => {
+            // Said once the file is written (`saved`), as for Save.
+            ed.save_note = note;
+            b
+        }
         Err(e) => return ed.ui.toast(&ctx, format!("Could not save: {e}")),
     };
     let name = name.unwrap_or_else(|| {
