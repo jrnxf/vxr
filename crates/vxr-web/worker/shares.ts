@@ -1,3 +1,6 @@
+import { body, json, type Limits, nameOf, newVersion, problem, type Store, USED } from './projects';
+import { voxProblem } from './vox';
+
 // Public links: a signed-in account publishes a snapshot of a scene, and anybody with the link
 // sees it, with no sign-in. The link is unlisted (a random id, `noindex`), not secret.
 //
@@ -24,8 +27,6 @@
 // answers 410. Snapshots count against the account's limit with its projects (`USED`), and an
 // account has at most `Limits.shares` links.
 import type { Env } from './index';
-import { body, json, type Limits, nameOf, newVersion, problem, type Store, USED } from './projects';
-import { voxProblem } from './vox';
 
 /** The largest poster: the editor traces it at 1280 x 800. */
 export const POSTER_BYTES = 4 * 1024 * 1024;
@@ -163,7 +164,24 @@ async function publish(req: Request, env: Store, user: string, project: string, 
            where user_id = ? and project = ? and rev = ?
              and ${USED} - ? - ? + ? + ? <= ?`,
         )
-          .bind(name, next.rev, vox.length, poster.length, copy, now, user, project, current.rev, user, user, current.size, current.poster, vox.length, poster.length, limits.account)
+          .bind(
+            name,
+            next.rev,
+            vox.length,
+            poster.length,
+            copy,
+            now,
+            user,
+            project,
+            current.rev,
+            user,
+            user,
+            current.size,
+            current.poster,
+            vox.length,
+            poster.length,
+            limits.account,
+          )
           .run()
       : await env.DB.prepare(
           `insert into share (id, user_id, project, name, rev, size, poster, copy, created_at, updated_at)
@@ -172,7 +190,25 @@ async function publish(req: Request, env: Store, user: string, project: string, 
              and (select count(*) from share where user_id = ?) < ?
            on conflict do nothing`,
         )
-          .bind(next.id, user, project, name, next.rev, vox.length, poster.length, copy, now, now, user, user, vox.length, poster.length, limits.account, user, limits.shares)
+          .bind(
+            next.id,
+            user,
+            project,
+            name,
+            next.rev,
+            vox.length,
+            poster.length,
+            copy,
+            now,
+            now,
+            user,
+            user,
+            vox.length,
+            poster.length,
+            limits.account,
+            user,
+            limits.shares,
+          )
           .run();
   } catch (e) {
     // The account was deleted since the publish began: no user for the row to belong to.
@@ -202,7 +238,9 @@ async function setCopy(req: Request, env: Store, user: string, project: string):
     return problem(400, 'bad_body');
   }
   if (typeof copy !== 'boolean') return problem(400, 'bad_body');
-  const res = await env.DB.prepare('update share set copy = ? where user_id = ? and project = ?').bind(copy ? 1 : 0, user, project).run();
+  const res = await env.DB.prepare('update share set copy = ? where user_id = ? and project = ?')
+    .bind(copy ? 1 : 0, user, project)
+    .run();
   if (res.meta.changes !== 1) return problem(404, 'not_found');
   return json({ share: show((await byProject(env.DB, user, project))!, new URL(req.url).origin) });
 }
@@ -242,8 +280,7 @@ const PUBLIC_HEADERS = {
   'x-content-type-options': 'nosniff',
 };
 
-const esc = (s: string) =>
-  s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
 /** The cube of the logo (assets/logo/mark.svg). */
 const MARK =
@@ -287,7 +324,12 @@ function gone(status: 404 | 410): Response {
     status === 410
       ? ['This scene was taken down', 'It broke the rules for public links, so vxr no longer shows it.']
       : ['No scene at this link', 'Its owner may have unpublished it, or the link is not complete.'];
-  return page(status, `${title} · vxr`, '', `<div class="gone"><h1>${title}</h1><p>${note}</p><a class="button" href="/">Open vxr</a></div>`);
+  return page(
+    status,
+    `${title} · vxr`,
+    '',
+    `<div class="gone"><h1>${title}</h1><p>${note}</p><a class="button" href="/">Open vxr</a></div>`,
+  );
 }
 
 /** `/s/<rest>` for anybody. */
