@@ -14,7 +14,10 @@ async (stage, arg) => {
   // message, the email form). Then, in the editor tab again: 'again' finds it signed out (the
   // account page signed out), 'save' puts the scene in the library, 'export' downloads the
   // library as one zip, 'delete' opens Delete account and checks the email must be typed,
-  // 'deleted' types it and deletes the account.
+  // 'deleted' types it and deletes the account. Between them, 'publish' publishes the scene to
+  // a public link (its last line is `link <url>` for check to open), 'shared' runs on that
+  // link's page (anybody's view of it) and presses Open a copy, 'copied' is the editor that
+  // opened with the copy, and 'unpublish' takes the link down in the first editor tab.
   // 'down' runs on the account page of the static check server, whose /api/me fails (500) until
   // /__me/off makes it answer that sign-in is off: the error view, its second try, Try again.
   if (stage === 'down') {
@@ -33,6 +36,32 @@ async (stage, arg) => {
     document.getElementById('retry').click();
     await waitFor(() => shownId() === 'off');
     note('Try again asks the server again, and "Accounts are off" shows only when the server says so', shownId() === 'off', String(shownId()));
+    return lines.join('\n');
+  }
+  if (stage === 'shared') {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async (f, ms = 15000) => { for (let t = 0; !f() && t < ms; t += 50) await sleep(50); return f(); };
+    const lines = [];
+    const note = (what, ok, extra = '') => lines.push(`${ok ? 'ok' : 'FAIL'} ${what}${ok ? '' : ': ' + extra}`);
+    const res = await fetch(location.href, { cache: 'no-store' });
+    const tag = document.querySelector('voxel-scene');
+    const open = document.querySelector('a[href^="/?open=s/"]');
+    const download = document.querySelector('a[download]');
+    note('a public link is a page anybody can open: its name, the scene in <voxel-scene>, Open a copy and Download .vox',
+      res.status === 200 && !!document.querySelector('h1')?.textContent && !!tag && !!open && !!download
+        && !!document.querySelector('meta[property="og:image"]'),
+      JSON.stringify([res.status, document.querySelector('h1')?.textContent, !!tag, !!open, !!download]));
+    note('the page is noindex, under a policy with no inline script, and sends no referrer',
+      res.headers.get('x-robots-tag') === 'noindex' && /script-src 'self' 'wasm-unsafe-eval'/.test(res.headers.get('content-security-policy') ?? '')
+        && res.headers.get('referrer-policy') === 'no-referrer' && !document.querySelector('script:not([src])'),
+      JSON.stringify([...res.headers]));
+    const vox = await fetch(new URL(tag.getAttribute('src'), location.href));
+    const bytes = new Uint8Array(await vox.arrayBuffer());
+    note('the snapshot is the .vox the editor sent', vox.ok && String.fromCharCode(...bytes.slice(0, 4)) === 'VOX ', JSON.stringify([vox.status, bytes.length]));
+    // The viewer loads the snapshot and goes live (its CSP allows the wasm and its own style).
+    const live = await waitFor(() => tag.dataset.live !== undefined || tag.t?.error);
+    note('the viewer takes the snapshot live on the page', live && !tag.t?.error, String(tag.t?.error));
+    lines.push(`open ${new URL(open.getAttribute('href'), location.href).href}`);
     return lines.join('\n');
   }
   if (stage === 'landed' || stage === 'landed-out' || stage === 'expired') {
@@ -154,6 +183,43 @@ async (stage, arg) => {
     await until(() => st().account?.usage > 0 && /library/.test(st().toast ?? ''));
     const s = st();
     step('signed in, Save puts the scene in the library', s.account.usage > 0, JSON.stringify([s.account, s.toast]));
+  } else if (stage === 'publish') {
+    await key('Escape');
+    await key('k', { metaKey: true });
+    await type('publish to');
+    await key('Enter');
+    await until(() => st().publish);
+    await frames(20);
+    const asked = st().publish;
+    await click('publish-go');
+    await until(() => st().publish?.url && /^Published/.test(st().toast ?? ''), 60000);
+    const s = st();
+    step('Publish traces the poster and puts the scene at a public link',
+      asked && !asked.url && asked.copy && /^http:\/\/127\.0\.0\.1:\d+\/s\/[A-Za-z0-9]{10}$/.test(s.publish?.url ?? '') && s.publish.copy && !s.publish.busy,
+      JSON.stringify([asked, s.publish, s.toast]));
+    const listed = await (await fetch('/api/projects', { cache: 'no-store' })).json();
+    step('the library lists the link', listed.shares?.length === 1 && listed.shares[0].url === s.publish?.url, JSON.stringify(listed.shares));
+    if (s.publish?.url) out.push(`link ${s.publish.url}`);
+  } else if (stage === 'copied') {
+    await until(() => st().voxels > 0 && location.search === '', 20000);
+    const s = st();
+    step('Open a copy opens the snapshot in the editor as a new scene, with no prompt',
+      s.voxels > 0 && location.pathname === '/' && location.search === '' && !s.restore && s.name === arg,
+      JSON.stringify([s.voxels, location.href, s.restore, s.name, arg]));
+  } else if (stage === 'unpublish') {
+    if (!st().publish) {
+      await key('k', { metaKey: true });
+      await type('publish to');
+      await key('Enter');
+      await until(() => st().publish?.url);
+      await frames(20);
+    }
+    const url = st().publish?.url;
+    await click('publish-unpublish');
+    await until(() => st().publish && !st().publish.url, 10000);
+    const gone = url ? (await fetch(url, { cache: 'no-store' })).status : 0;
+    step('Unpublish takes the link down: it answers 404', gone === 404 && /^Unpublished/.test(st().toast ?? ''), JSON.stringify([url, gone, st().toast]));
+    await key('Escape');
   } else if (stage === 'export') {
     // The download's name and bytes, as the page hands them over (a blob URL, then a click).
     let file = null;
@@ -192,7 +258,8 @@ async (stage, arg) => {
     await click('account-confirm');
     await type('ada@example.com');
     await key('Enter');
-    await until(() => st().account === 'out' && /^Deleted your account/.test(st().toast ?? ''), 10000);
+    // The reply signs out between frames; the popover closes at the next frame.
+    await until(() => st().account === 'out' && st().signIn.shown === null && /^Deleted your account/.test(st().toast ?? ''), 10000);
     const s = st();
     const me = await (await fetch('/api/me', { cache: 'no-store' })).json();
     step('the email typed, Delete account deletes the account and its library and signs out',

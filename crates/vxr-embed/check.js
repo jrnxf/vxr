@@ -52,6 +52,24 @@ async (stage) => {
     const wheel = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true, composed: true });
     a.canvas.dispatchEvent(wheel);
     step('the wheel is left to the page', !wheel.defaultPrevented && getComputedStyle(a.canvas).touchAction === 'pan-y');
+    // A pinch zooms the scene, not the page: a trackpad's (a wheel with Ctrl held) and two fingers.
+    const far = grab(a);
+    const pinch = new WheelEvent('wheel', { deltaY: -50, ctrlKey: true, bubbles: true, cancelable: true, composed: true });
+    a.canvas.dispatchEvent(pinch);
+    const near = grab(a);
+    step('a trackpad pinch zooms the scene and not the page', pinch.defaultPrevented && Math.abs(a.zoom - Math.exp(-0.5)) < 1e-6 && differ(far, near) > 500,
+      `${pinch.defaultPrevented} ${a.zoom} ${differ(far, near)}`);
+    const pr = a.getBoundingClientRect();
+    const finger = (type, id, x) => a.canvas.dispatchEvent(new PointerEvent(type, {
+      clientX: pr.left + x, clientY: pr.top + 100, button: 0, buttons: type === 'pointerup' ? 0 : 1, pointerId: id, pointerType: 'touch', isPrimary: id === 1, bubbles: true,
+    }));
+    const zoomed = a.zoom;
+    const turnedFrom = a.yaw;
+    finger('pointerdown', 1, 200); finger('pointerdown', 2, 300);
+    finger('pointermove', 2, 400); finger('pointerup', 2, 400); finger('pointerup', 1, 200);
+    step('two fingers spreading zoom in, without turning', Math.abs(a.zoom - Math.max(0.35, zoomed / 2)) < 1e-6 && a.yaw === turnedFrom, `${a.zoom} ${a.yaw}`);
+    a.zoom = 1;
+    a.kick();
     const before = grab(a);
     const yaw = a.yaw;
     const r = a.getBoundingClientRect();
@@ -70,6 +88,98 @@ async (stage) => {
     step('a still scene draws nothing more', a.frames === idle, `${idle} ${a.frames}`);
   }
 
+  if (stage === 'pan') {
+    // Pan, and the three ways back to the first view. Each step starts from that view.
+    a.reset();
+    const home = grab(a);
+    const r = a.getBoundingClientRect();
+    const ev = (type, o) => a.canvas.dispatchEvent(new PointerEvent(type, {
+      clientX: r.left + o.x, clientY: r.top + o.y, button: o.button || 0, buttons: type === 'pointerup' ? 0 : o.button === 1 ? 4 : 1,
+      pointerId: o.id, pointerType: o.type || 'mouse', isPrimary: o.id === 1, bubbles: true,
+    }));
+    const finger = (type, id, x, y = 150) => ev(type, { id, x, y, type: 'touch' });
+    // The look-at point along the view's right and up, as voxel-scene.js works them out.
+    const along = () => {
+      const [sy, cy, sp, cp] = [Math.sin(a.yaw), Math.cos(a.yaw), Math.sin(a.pitch), Math.cos(a.pitch)];
+      const right = [cy, 0, -sy];
+      const up = [-sy * sp, cp, -cy * sp];
+      const dot = (v) => v.reduce((n, x, i) => n + x * a.look[i], 0);
+      return { right: dot(right), up: dot(up) };
+    };
+    const same = (yaw, pitch) => a.yaw === yaw && a.pitch === pitch;
+    const view = () => JSON.stringify({ yaw: a.yaw, pitch: a.pitch, zoom: a.zoom, look: a.look });
+    const isHome = () => a.yaw === 0.7 && a.pitch === 0.5 && a.zoom === 1 && a.look.every((v) => v === 0);
+    const f = a.viewer.framing();
+
+    finger('pointerdown', 1, 200); finger('pointerdown', 2, 300);
+    finger('pointermove', 1, 240); finger('pointermove', 2, 340);
+    finger('pointerup', 2, 340); finger('pointerup', 1, 240);
+    let g = along();
+    const panned = grab(a);
+    step('two fingers moving together pan the view without turning or zooming', same(0.7, 0.5) && a.zoom === 1 && g.right < -0.5 && Math.abs(g.up) < 1e-4
+      && differ(home, panned) > 500, `${view()} ${differ(home, panned)}`);
+
+    a.reset();
+    finger('pointerdown', 1, 200); finger('pointerdown', 2, 300);
+    finger('pointermove', 1, 170, 180); finger('pointermove', 2, 370, 180);
+    finger('pointerup', 2, 370, 180); finger('pointerup', 1, 170, 180);
+    g = along();
+    step('a pinch and a pan together zoom and pan at once', same(0.7, 0.5) && Math.abs(a.zoom - 0.5) < 1e-6 && g.up > 0.5, view());
+
+    const touch = (n) => {
+      const ts = [...Array(n)].map((_, i) => new Touch({ identifier: i, target: a.canvas, clientX: r.left + 100 + i * 50, clientY: r.top + 100 }));
+      const e = new TouchEvent('touchmove', { touches: ts, changedTouches: ts, cancelable: true, bubbles: true, composed: true });
+      a.canvas.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    step('two fingers do not scroll the page, one finger still does', touch(2) && !touch(1) && getComputedStyle(a.canvas).touchAction === 'pan-y');
+
+    a.reset();
+    const press = new MouseEvent('mousedown', { button: 1, cancelable: true, bubbles: true });
+    a.canvas.dispatchEvent(press);
+    ev('pointerdown', { id: 3, x: 200, y: 150, button: 1 }); ev('pointermove', { id: 3, x: 260, y: 150, button: 1 }); ev('pointerup', { id: 3, x: 260, y: 150, button: 1 });
+    g = along();
+    step('a middle-drag pans and starts no autoscroll', press.defaultPrevented && same(0.7, 0.5) && g.right < -0.5 && Math.abs(g.up) < 1e-4, `${press.defaultPrevented} ${view()}`);
+
+    a.reset();
+    a.focus();
+    const space = new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true });
+    a.dispatchEvent(space);
+    const y0 = scrollY;
+    await sleep(50);
+    step('Space on the focused scene does not scroll the page', space.defaultPrevented && scrollY === y0 && document.activeElement === a, `${space.defaultPrevented} ${scrollY}`);
+    ev('pointerdown', { id: 4, x: 200, y: 150 }); ev('pointermove', { id: 4, x: 200, y: 210 }); ev('pointerup', { id: 4, x: 200, y: 210 });
+    g = along();
+    const spaced = same(0.7, 0.5) && g.up > 0.5 && Math.abs(g.right) < 1e-4;
+    a.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', code: 'Space', bubbles: true }));
+    ev('pointerdown', { id: 4, x: 200, y: 150 }); ev('pointermove', { id: 4, x: 250, y: 150 }); ev('pointerup', { id: 4, x: 250, y: 150 });
+    step('Space and drag pans, and a drag turns again once Space is up', spaced && Math.abs(a.yaw - 0.3) < 1e-6, view());
+
+    // The look-at point stays inside the voxels' box however far the drag goes.
+    ev('pointerdown', { id: 5, x: 200, y: 150, button: 1 }); ev('pointermove', { id: 5, x: 200 - 40000, y: 150 + 40000, button: 1 }); ev('pointerup', { id: 5, x: -39800, y: 40150, button: 1 });
+    const edge = scene(grab(a));
+    step('a pan stops at the edge of the scene, which stays in view', a.look.every((v, i) => Math.abs(v) <= f[i] + 1e-4) && a.look.some((v, i) => Math.abs(Math.abs(v) - f[i]) < 1e-4)
+      && edge.share > 0.01, `${view()} ${JSON.stringify([...f])} ${JSON.stringify(edge)}`);
+
+    a.zoomBy(0.6);
+    a.canvas.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    step('a double-click puts the first view back', isHome() && differ(home, grab(a)) === 0, view());
+
+    a.pan(-30, 20); a.turn(0.3, 0.1); a.zoomBy(1.5);
+    finger('pointerdown', 1, 300); finger('pointerup', 1, 300);
+    await sleep(80);
+    finger('pointerdown', 1, 304, 153); finger('pointerup', 1, 304, 153);
+    step('a double-tap puts the first view back', isHome(), view());
+
+    a.pan(-30, 20); a.turn(0.3, 0.1); a.zoomBy(1.5);
+    const dot = new KeyboardEvent('keydown', { key: '.', bubbles: true, cancelable: true });
+    a.dispatchEvent(dot);
+    step('. puts the first view back', dot.defaultPrevented && isHome(), view());
+    // Leave it panned for the screenshot.
+    a.pan(-120, 0);
+    a.kick();
+  }
+
   if (stage === 'vox') {
     b.scrollIntoView();
     step('a .vox file goes live when scrolled to', await until(() => live(b) || b.t.error), b.t.error);
@@ -82,9 +192,10 @@ async (stage) => {
     const off = b.frames;
     await sleep(400);
     step('and nothing while off screen', b.frames === off, `${off} ${b.frames}`);
-    // The .vox fallback and the brick scene file of the same scene are the same picture.
+    // The .vox fallback and the brick scene file of the same scene are the same picture,
+    // from the same view (left panned by the pan stage).
     b.removeAttribute('autorotate');
-    [b.yaw, b.pitch] = [a.yaw, a.pitch];
+    [b.yaw, b.pitch, b.zoom, b.look] = [a.yaw, a.pitch, a.zoom, [...a.look]];
     const d = differ(grab(a), grab(b));
     step('the .vox file and its brick scene file draw the same picture', d === 0, String(d));
   }

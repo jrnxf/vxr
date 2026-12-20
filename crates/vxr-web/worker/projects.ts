@@ -1,19 +1,22 @@
 // The cloud projects API, for a signed-in account:
 //
-//   GET    /api/projects            the list (newest first), the bytes used and the limits
+//   GET    /api/projects            the list (newest first), the account's public links
+//                                   (worker/shares.ts), the bytes used and the limits
 //   GET    /api/projects/:id        the .vox (ETag is the version)
 //   PUT    /api/projects/:id        save: If-None-Match: * to add a new one, If-Match: "<version>"
 //                                   to replace that version; x-vxr-name and x-vxr-device
-//   DELETE /api/projects/:id        remove it from the account
+//   PATCH  /api/projects/:id        rename it: x-vxr-name, the bytes and the version stay
+//   DELETE /api/projects/:id        remove it from the account, and its public link
 //   GET    /api/projects/:id/thumb  its thumbnail (PNG)
 //   PUT    /api/projects/:id/thumb  set it
 //
 // A save from a copy that is no longer the newest (someone saved it elsewhere since) never
 // overwrites: it is kept as a new project, "<name> (conflicted copy)", and answered with 409 and
 // both rows, so both copies stay. Limits are enforced here: 20 MB a file, 100 MB an account
-// (thumbnails included, and each project counting as 4 KB at least) and 1,000 projects an account,
-// and only .vox files (and PNG thumbnails) are kept. The two versions before the newest stay in
-// the bucket as a backup (`prune`); nothing serves them.
+// (thumbnails and public links' snapshots included, and each project counting as 4 KB at least)
+// and 1,000 projects an account, and only .vox files (and PNG thumbnails) are kept. The two
+// versions before the newest stay in the bucket as a backup (`prune`); nothing serves them.
+import { listShares, unshare } from './shares';
 import { thumbProblem, voxProblem } from './vox';
 
 export interface Limits {
@@ -23,18 +26,25 @@ export interface Limits {
   file: number;
   /** The most projects one account keeps. */
   projects: number;
+  /** The most public links one account has. */
+  shares: number;
 }
 
-export const LIMITS: Limits = { account: 100 * 1024 * 1024, file: 20 * 1024 * 1024, projects: 1000 };
+export const LIMITS: Limits = { account: 100 * 1024 * 1024, file: 20 * 1024 * 1024, projects: 1000, shares: 50 };
 
 /**
  * The least a project counts toward the account limit, in bytes: its row, its name and its R2
  * object cost something however small the file, so tiny files cannot fill the database for free.
  */
 export const MIN_CHARGE = 4096;
-const charge = (size: number) => Math.max(size, MIN_CHARGE);
-/** What an account uses, in SQL over its project rows: `charge` of each file plus its thumbnail. */
-const USED = `coalesce(sum(max(size, ${MIN_CHARGE}) + thumb), 0)`;
+export const charge = (size: number) => Math.max(size, MIN_CHARGE);
+/**
+ * The bytes an account keeps, as SQL that takes the user id twice: `charge` of each project's
+ * file plus its thumbnail, and its public links' snapshots with their posters.
+ */
+export const USED =
+  `((select coalesce(sum(max(size, ${MIN_CHARGE}) + thumb), 0) from project where user_id = ?)` +
+  ' + (select coalesce(sum(size + poster), 0) from share where user_id = ?))';
 
 /** The versions of a project's file kept in the bucket: the newest, and the two before it. */
 export const KEEP_VERSIONS = 3;
@@ -96,7 +106,7 @@ export function problem(status: number, error: string, extra: Record<string, unk
   return json({ error, ...extra }, status);
 }
 
-function newVersion(): string {
+export function newVersion(): string {
   const b = crypto.getRandomValues(new Uint8Array(9));
   return btoa(String.fromCharCode(...b))
     .replace(/\+/g, '-')
@@ -113,7 +123,7 @@ const thumbKey = (user: string, id: string) => `${user}/${id}/thumb.png`;
 
 /** The bytes the account keeps, files and thumbnails. */
 export async function usage(db: D1Database, user: string): Promise<number> {
-  const r = await db.prepare(`select ${USED} as used from project where user_id = ?`).bind(user).first<{ used: number }>();
+  const r = await db.prepare(`select ${USED} as used`).bind(user, user).first<{ used: number }>();
   return r?.used ?? 0;
 }
 
@@ -122,7 +132,7 @@ async function row(db: D1Database, user: string, id: string): Promise<Row | null
 }
 
 /** Reads a request body of at most `max` bytes, or null when it is longer. */
-async function body(req: Request, max: number): Promise<Uint8Array | null> {
+export async function body(req: Request, max: number): Promise<Uint8Array | null> {
   const declared = Number(req.headers.get('content-length') ?? NaN);
   if (declared > max) return null;
   if (!req.body) return new Uint8Array();
@@ -155,20 +165,26 @@ function matchVersion(h: string | null): string | null {
   return m ? m[1] : null;
 }
 
-function nameOf(req: Request): string {
+/** The name in x-vxr-name, cleaned, or '' when it has none. */
+function givenName(req: Request): string {
   let raw = req.headers.get('x-vxr-name') ?? '';
   try {
     raw = decodeURIComponent(raw);
   } catch {
     // Not percent-encoded: take it as it is.
   }
-  const name = raw
-    // Control characters are what this takes out of a name.
-    // oxlint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u001f\u007f]/g, '')
-    .trim()
-    .slice(0, NAME_CHARS);
-  return name || 'Untitled';
+  return (
+    raw
+      // Control characters are what this takes out of a name.
+      // oxlint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u001f\u007f]/g, '')
+      .trim()
+      .slice(0, NAME_CHARS)
+  );
+}
+
+export function nameOf(req: Request): string {
+  return givenName(req) || 'Untitled';
 }
 
 function deviceOf(req: Request): string {
@@ -188,8 +204,12 @@ export async function projects(req: Request, env: Store, user: string, path: str
   if (id === undefined) {
     if (req.method !== 'GET') return problem(405, 'method');
     const { results } = await env.DB.prepare('select * from project where user_id = ? order by updated_at desc').bind(user).all<Row>();
-    const used = results.reduce((s, r) => s + charge(r.size) + r.thumb, 0);
-    return json({ projects: results.map(show), usage: used, limits });
+    return json({
+      projects: results.map(show),
+      shares: await listShares(env.DB, user, new URL(req.url).origin),
+      usage: await usage(env.DB, user),
+      limits,
+    });
   }
   if (!ID.test(id)) return problem(400, 'bad_id');
   if (part === 'thumb') return thumb(req, env, user, id, limits);
@@ -200,6 +220,8 @@ export async function projects(req: Request, env: Store, user: string, path: str
       return read(req, env, user, id);
     case 'PUT':
       return save(req, env, user, id, limits);
+    case 'PATCH':
+      return rename(req, env, user, id);
     case 'DELETE':
       return remove(env, user, id);
     default:
@@ -236,8 +258,13 @@ async function save(req: Request, env: Store, user: string, id: string, limits: 
   const hash = await sha256(bytes);
   const now = Date.now();
   const current = await row(env.DB, user, id);
-  // The same bytes saved again (a retried save whose answer was lost): nothing to do.
-  if (current && current.hash === hash) return saved(current, 200);
+  // The same bytes saved again (a retried save whose answer was lost, or a save after a rename
+  // that did not reach the library): only the name can be new.
+  if (current && current.hash === hash) {
+    if (current.name === name) return saved(current, 200);
+    await env.DB.prepare('update project set name = ? where user_id = ? and id = ?').bind(name, user, id).run();
+    return saved({ ...current, name }, 200);
+  }
   const fresh = create ? !current : current?.version === base;
   if (!fresh) return conflict(env, user, id, name, device, bytes, hash, now, current, limits);
   const version = newVersion();
@@ -250,7 +277,7 @@ async function save(req: Request, env: Store, user: string, id: string, limits: 
       ? env.DB.prepare(
           `update project set name = ?, version = ?, hash = ?, size = ?, device = ?, updated_at = ?
          where user_id = ? and id = ? and version = ?
-           and (select ${USED} from project where user_id = ?) - ? + ? <= ?`,
+           and ${USED} - ? + ? <= ?`,
         )
           .bind(
             name,
@@ -263,6 +290,7 @@ async function save(req: Request, env: Store, user: string, id: string, limits: 
             id,
             base,
             user,
+            user,
             charge(current.size),
             charge(bytes.length),
             limits.account,
@@ -271,7 +299,7 @@ async function save(req: Request, env: Store, user: string, id: string, limits: 
       : env.DB.prepare(
           `insert into project (user_id, id, name, version, hash, size, device, created_at, updated_at)
          select ?, ?, ?, ?, ?, ?, ?, ?, ?
-         where (select ${USED} from project where user_id = ?) + ? <= ?
+         where ${USED} + ? <= ?
            and (select count(*) from project where user_id = ?) < ?
          on conflict do nothing`,
         )
@@ -285,6 +313,7 @@ async function save(req: Request, env: Store, user: string, id: string, limits: 
             device,
             now,
             now,
+            user,
             user,
             charge(bytes.length),
             limits.account,
@@ -365,7 +394,7 @@ async function conflict(
     env.DB.prepare(
       `insert into project (user_id, id, name, version, hash, size, device, created_at, updated_at)
        select ?, ?, ?, ?, ?, ?, ?, ?, ?
-       where (select ${USED} from project where user_id = ?) + ? <= ?
+       where ${USED} + ? <= ?
          and (select count(*) from project where user_id = ?) < ?`,
     )
       .bind(
@@ -378,6 +407,7 @@ async function conflict(
         device,
         now,
         now,
+        user,
         user,
         charge(bytes.length),
         limits.account,
@@ -394,6 +424,18 @@ async function conflict(
   return json({ error: 'conflict', id, copy: show(r!), current: current && show(current) }, 409);
 }
 
+/** Renames a project. Its bytes and version stay, so no other device sees it as a new save. */
+async function rename(req: Request, env: Store, user: string, id: string): Promise<Response> {
+  const name = givenName(req);
+  if (!name) return problem(400, 'bad_name');
+  const res = await env.DB.prepare('update project set name = ?, updated_at = ? where user_id = ? and id = ?')
+    .bind(name, Date.now(), user, id)
+    .run();
+  if (res.meta.changes !== 1) return problem(404, 'not_found');
+  const r = await row(env.DB, user, id);
+  return json({ project: show(r!) });
+}
+
 async function remove(env: Store, user: string, id: string): Promise<Response> {
   const r = await row(env.DB, user, id);
   if (!r) return problem(404, 'not_found');
@@ -402,6 +444,7 @@ async function remove(env: Store, user: string, id: string): Promise<Response> {
   // deletes its own bytes, and a thumbnail put checks the row after it lands. List twice to also
   // take what such a write put between the first listing and its own clean-up.
   for (let i = 0; i < 2; i++) await clear(env, user, id);
+  await unshare(env, user, id);
   return new Response(null, { status: 204 });
 }
 
@@ -426,9 +469,9 @@ async function thumb(req: Request, env: Store, user: string, id: string, limits:
   if (bad) return problem(400, 'not_png', { detail: bad });
   const res = await env.DB.prepare(
     `update project set thumb = ? where user_id = ? and id = ?
-       and (select ${USED} from project where user_id = ?) - thumb + ? <= ?`,
+       and ${USED} - thumb + ? <= ?`,
   )
-    .bind(bytes.length, user, id, user, bytes.length, limits.account)
+    .bind(bytes.length, user, id, user, user, bytes.length, limits.account)
     .run();
   if (res.meta.changes !== 1) return problem(413, 'quota', { limit: limits.account });
   await env.PROJECTS.put(thumbKey(user, id), bytes, { httpMetadata: { contentType: 'image/png' } });
