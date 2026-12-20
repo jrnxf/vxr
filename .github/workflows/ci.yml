@@ -142,7 +142,7 @@ jobs:
   # The embed viewer in headless Chrome (crates/vxr-embed/check). The runner has no GPU, so Chrome
   # gets its WebGPU device from Mesa's software Vulkan (lavapipe), as the Rust GPU tests do. The
   # device works and the viewer runs, but headless Chrome does not show a WebGPU canvas there
-  # (it reads back empty), so the two steps that read pixels are skipped: VXR_CHECK_NO_PIXELS.
+  # (it reads back empty), so the steps that read pixels are skipped: VXR_CHECK_NO_PIXELS.
   # Chrome's own SwiftShader adapter is worse: the viewer traps on it. The wasm tools come
   # pinned from the Workers build script, as release.yml takes them.
   embed:

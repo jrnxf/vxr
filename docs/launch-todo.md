@@ -57,7 +57,7 @@ Settled answers go into `docs/decisions.md`.
 1. Licence: the repo is public and has no licence file.
 2. Issues 64, 65 and 67 on the Mac app's library sync.
 3. A WebGL2 fallback for the embed (v1 shows only the poster without WebGPU).
-4. Hosted share links served from the cloud library (accounts and abuse).
+4. ~~Hosted share links served from the cloud library (accounts and abuse).~~ Settled 2026-12-18: public links (`docs/decisions.md`, "Public links"). `REPORT_EMAIL` is set as a Worker secret, so public pages show the Report link.
 5. The gap list's platform row now says "partial" (no Linux download, no Windows build). Confirm the wording. Should sort palette, image import and saved views move from P3 to P2?
 
 ### Embed

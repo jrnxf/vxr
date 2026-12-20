@@ -15,6 +15,7 @@ fn tool(a: &Action) -> Option<&'static str> {
         Action::New => Some("new_scene"),
         Action::Open => Some("open"),
         Action::Save => Some("save"),
+        Action::RenameScene => Some("rename_scene"),
         Action::Undo => Some("undo"),
         Action::Redo => Some("redo"),
         Action::ExportObj
@@ -112,8 +113,19 @@ fn tool(a: &Action) -> Option<&'static str> {
         | Action::SignOut
         | Action::AddToLibrary
         | Action::DownloadVox
+        // Save As picks a new place for the file: files mode's save takes a path for that,
+        // and live mode leaves where the user's files go to the user.
+        | Action::SaveAs
+        | Action::SaveAsNamed
         | Action::ExportLibrary
         | Action::DeleteAccount
+        // Publishing to a public link: the owner's choice to make a scene public, never an
+        // agent's (docs/decisions.md).
+        | Action::OpenPublish
+        | Action::Publish
+        | Action::ShareCopy(_)
+        | Action::Unpublish
+        | Action::CopyShareLink
         | Action::Theme
         | Action::TourSeen => None,
     }
@@ -126,6 +138,7 @@ fn with_tools() -> Vec<Action> {
         Action::New,
         Action::Open,
         Action::Save,
+        Action::RenameScene,
         Action::Undo,
         Action::Redo,
         Action::ExportObj,
