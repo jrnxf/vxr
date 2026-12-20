@@ -162,10 +162,11 @@ pub fn gpu_done() -> js_sys::Promise {
     })
 }
 
-/// A scene on the GPU and the ball around its voxels, which the camera frames.
+/// A scene on the GPU, the box and the ball around its voxels, which the camera frames.
 struct Scene {
     map: GpuMap,
     centre: [f32; 3],
+    half: [f32; 3],
     radius: f32,
 }
 
@@ -188,6 +189,8 @@ pub struct Viewer {
     /// The device refused this viewer's own picture (a validation error in its error
     /// scope): it stops drawing, and the other viewers on the page go on.
     broken: Rc<Cell<bool>>,
+    /// Where the camera looks, from the middle of the voxels, in cells.
+    look: [f32; 3],
 }
 
 #[wasm_bindgen]
@@ -244,6 +247,7 @@ impl Viewer {
                 scene: None,
                 target: None,
                 broken: Rc::new(Cell::new(false)),
+                look: [0.0; 3],
             })
         })
     }
@@ -255,20 +259,36 @@ impl Viewer {
             Ok(scene) => scene,
             Err(e) => return e,
         };
-        let Some((centre, radius)) = vxr_core::bricks::framing(&map) else {
+        let Some((centre, half)) = vxr_core::bricks::bounds(&map) else {
             return "the scene has no voxels to show".into();
         };
+        let radius = (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt();
         GPU.with(|g| {
             let g = g.borrow();
             let Some(g) = g.as_ref() else { return "the viewer has no GPU device".into() };
             match GpuMap::new(&g.device, &g.queue, &g.map_layout, &map, &palette) {
                 Ok(map) => {
-                    self.scene = Some(Scene { map, centre, radius });
+                    self.scene = Some(Scene { map, centre, half, radius });
+                    self.look = [0.0; 3];
                     String::new()
                 }
                 Err(e) => e,
             }
         })
+    }
+
+    /// What the loader needs to pan: the half size of the voxels' box on x, y and z, the
+    /// radius of the ball around it and half the vertical field of view. Empty before a
+    /// scene loads.
+    pub fn framing(&self) -> Vec<f32> {
+        self.scene.as_ref().map_or(Vec::new(), |s| vec![s.half[0], s.half[1], s.half[2], s.radius, HALF_FOV])
+    }
+
+    /// Look at the point `x`, `y`, `z` cells from the middle of the voxels, kept inside
+    /// their box so the scene cannot get lost. The next [`Viewer::render`] shows it.
+    pub fn look_at(&mut self, x: f32, y: f32, z: f32) {
+        let half = self.scene.as_ref().map_or([0.0; 3], |s| s.half);
+        self.look = std::array::from_fn(|a| [x, y, z][a].clamp(-half[a], half[a]));
     }
 
     /// Draw one frame of `w` by `h` pixels from an orbit around the scene: `yaw` and
@@ -335,14 +355,14 @@ impl Viewer {
             }
             let Some(target) = self.target.as_ref() else { return false };
 
-            // An orbit around the middle of the voxels, y up, far enough to fit their ball
-            // in the shorter side of the picture.
+            // An orbit around the look-at point (the middle of the voxels until a pan), y up,
+            // far enough to fit their ball in the shorter side of the picture.
             let aspect = w as f32 / h as f32;
             let dist = vxr_core::bricks::view_distance(scene.radius, aspect) * zoom;
             let (sy, cy) = yaw.sin_cos();
             let (sp, cp) = pitch.sin_cos();
             let fwd = [-cp * sy, -sp, -cp * cy];
-            let eye: [f32; 3] = std::array::from_fn(|a| scene.centre[a] - fwd[a] * dist);
+            let eye: [f32; 3] = std::array::from_fn(|a| scene.centre[a] + self.look[a] - fwd[a] * dist);
             let right = norm([-fwd[2], 0.0, fwd[0]]);
             let up = [
                 right[1] * fwd[2] - right[2] * fwd[1],

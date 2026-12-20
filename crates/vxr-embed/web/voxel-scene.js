@@ -6,7 +6,10 @@
 // fetches it while it still parses the page) or a `poster` attribute. The viewer (the wasm
 // beside this script) loads only when the element first comes on screen, draws only while it
 // is on screen, and every element on a page shares one GPU device. Drag or the arrow keys
-// turn the scene; the wheel is left alone, so the page keeps its scroll. `src` is a brick
+// turn the scene, and a pinch (a trackpad's, or two fingers) zooms it. Two fingers moving
+// together, a middle-drag or Space and drag pan it; a double-tap, a double-click or `.`
+// puts the first view back. A plain wheel, a trackpad's two-finger scroll and a one-finger
+// swipe up or down are left alone, so the page keeps its scroll. `src` is a brick
 // scene file or a .vox file. Without WebGPU, or when anything fails, the poster stays and a
 // short note says why.
 //
@@ -53,11 +56,8 @@
       this.canvas = root.querySelector('canvas');
       this.img = root.querySelector('img');
       this.note = root.querySelector('p');
-      // The first view. The app traces its poster from the same one (VIEW_YAW and VIEW_PITCH
-      // in crates/vxr-core/src/bricks.rs), so the live scene takes over in place.
-      this.yaw = 0.7;
-      this.pitch = 0.5;
-      this.zoom = 1;
+      this.reset();
+      this.pointers = new Map();
     }
 
     connectedCallback() {
@@ -155,6 +155,7 @@
         this.canvas.height = h;
       }
       this.frames = (this.frames || 0) + 1;
+      this.viewer.look_at(this.look[0], this.look[1], this.look[2]);
       return this.viewer.render(this.yaw, this.pitch, this.zoom, w, h);
     }
 
@@ -163,7 +164,7 @@
       const tick = (ts) => {
         this.raf = 0;
         if (!this.visible || !this.viewer) return;
-        const spin = this.hasAttribute('autorotate') && !this.drag && !matchMedia('(prefers-reduced-motion:reduce)').matches;
+        const spin = this.hasAttribute('autorotate') && !this.pointers.size && !matchMedia('(prefers-reduced-motion:reduce)').matches;
         if (spin) {
           this.yaw += Math.min(ts - (this.last || ts), 50) * 0.00025;
           this.dirty = true;
@@ -183,46 +184,180 @@
       this.loop();
     }
 
+    // Zoom by `f` (under 1 is closer): no nearer than the scene's bounding sphere
+    // (VIEW_HALF_FOV in crates/vxr-core/src/bricks.rs), no further than three times the first view.
+    zoomBy(f) {
+      const z = Math.max(0.35, Math.min(3, this.zoom * f));
+      if (z === this.zoom) return;
+      this.zoom = z;
+      this.kick();
+    }
+
     turn(dx, dy) {
       this.yaw -= dx;
       this.pitch = Math.max(-1.2, Math.min(1.45, this.pitch + dy));
       this.kick();
     }
 
+    // Move the point the camera looks at by `dx`, `dy` CSS pixels in the view plane, so the
+    // scene follows the pointer at that point's depth. It stays inside the box of the voxels
+    // (the viewer clamps it too), as the editor keeps its pivot, so the scene cannot get lost.
+    pan(dx, dy) {
+      const f = this.viewer && this.viewer.framing();
+      if (!f || f.length < 5) return;
+      const r = this.getBoundingClientRect();
+      if (!r.height) return;
+      // The eye's distance, as `view_distance` in crates/vxr-core/src/bricks.rs, and the
+      // cells one CSS pixel spans there.
+      const aspect = r.width / r.height;
+      const dist = (Math.max(f[3], 0.5) / Math.sin(f[4])) * (aspect < 1 ? 1 / aspect : 1) * this.zoom;
+      const s = (2 * dist * Math.tan(f[4])) / r.height;
+      const [sy, cy, sp, cp] = [Math.sin(this.yaw), Math.cos(this.yaw), Math.sin(this.pitch), Math.cos(this.pitch)];
+      const right = [cy, 0, -sy];
+      const up = [-sy * sp, cp, -cy * sp];
+      this.look = this.look.map((v, a) => Math.max(-f[a], Math.min(f[a], v + (up[a] * dy - right[a] * dx) * s)));
+      this.kick();
+    }
+
+    // The first view. The app traces its poster from the same one (VIEW_YAW and VIEW_PITCH
+    // in crates/vxr-core/src/bricks.rs), so the live scene takes over in place.
+    reset() {
+      this.yaw = 0.7;
+      this.pitch = 0.5;
+      this.zoom = 1;
+      this.look = [0, 0, 0];
+      if (this.viewer) this.kick();
+    }
+
     setupInput() {
       const c = this.canvas;
+      const ps = this.pointers;
+      // Two fingers: how far apart and their midpoint, for a pinch and a pan together.
+      const pair = () => {
+        const [p, q] = [...ps.values()];
+        return { d: Math.hypot(p.x - q.x, p.y - q.y) || 1, x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 };
+      };
+      // Start again from the fingers down now: two pinch and pan, one or three do nothing
+      // until all are lifted, so nothing jumps.
+      const regroup = () => {
+        this.drag = null;
+        this.two = ps.size === 2 ? pair() : null;
+      };
+      let tap = null;
+      let lastTap = null;
       c.addEventListener('pointerdown', (e) => {
-        if (e.button !== 0) return;
-        this.drag = { x: e.clientX, y: e.clientY, id: e.pointerId };
+        const middle = e.button === 1 && e.pointerType === 'mouse';
+        if (e.button !== 0 && !middle) return;
+        ps.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (ps.size === 1) {
+          // A middle-drag or Space and drag pans, as in the editor; any other drag turns.
+          const pan = middle || this.space;
+          this.drag = { x: e.clientX, y: e.clientY, id: e.pointerId, pan };
+          c.style.cursor = pan ? 'move' : 'grabbing';
+          tap = e.pointerType === 'mouse' ? null : { x: e.clientX, y: e.clientY, t: e.timeStamp };
+        } else {
+          tap = null;
+          regroup();
+        }
         c.setPointerCapture(e.pointerId);
-        c.style.cursor = 'grabbing';
       });
       c.addEventListener('pointermove', (e) => {
+        const p = ps.get(e.pointerId);
+        if (!p) return;
+        p.x = e.clientX;
+        p.y = e.clientY;
+        if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 10) tap = null;
+        if (this.two && ps.size === 2) {
+          // The spread zooms about the middle and the midpoint pans; a twist does nothing.
+          const n = pair();
+          this.zoomBy(this.two.d / n.d);
+          this.pan(n.x - this.two.x, n.y - this.two.y);
+          this.two = n;
+          return;
+        }
         const d = this.drag;
         if (!d || d.id !== e.pointerId) return;
-        this.turn((e.clientX - d.x) * 0.008, (e.clientY - d.y) * 0.008);
+        if (d.pan) this.pan(e.clientX - d.x, e.clientY - d.y);
+        else this.turn((e.clientX - d.x) * 0.008, (e.clientY - d.y) * 0.008);
         d.x = e.clientX;
         d.y = e.clientY;
       });
       const up = (e) => {
-        if (this.drag && this.drag.id === e.pointerId) {
+        if (!ps.delete(e.pointerId)) return;
+        if (ps.size) regroup();
+        else {
           this.drag = null;
+          this.two = null;
           c.style.cursor = '';
           this.last = 0;
           this.kick();
         }
+        // A double-tap puts the first view back: two short taps close in time and place.
+        if (e.type === 'pointerup' && tap && e.timeStamp - tap.t < 300) {
+          if (lastTap && tap.t - lastTap.t < 350 && Math.hypot(tap.x - lastTap.x, tap.y - lastTap.y) < 30) {
+            lastTap = null;
+            this.reset();
+          } else lastTap = tap;
+        }
+        tap = null;
       };
       c.addEventListener('pointerup', up);
       c.addEventListener('pointercancel', up);
-      // The arrow keys turn the scene while it has the focus.
+      // A double-click does the same with a mouse.
+      c.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        this.reset();
+      });
+      // A middle press would start the browser's autoscroll.
+      c.addEventListener('mousedown', (e) => {
+        if (e.button === 1) e.preventDefault();
+      });
+      // Two fingers on the scene are the scene's: `pan-y` alone lets a two-finger swipe up
+      // or down scroll the page. One finger still scrolls it.
+      c.addEventListener('touchmove', (e) => {
+        if (e.touches.length === 2) e.preventDefault();
+      }, { passive: false });
+      // A trackpad pinch: Chrome and Firefox send it as a wheel with Ctrl held, which would
+      // zoom the page. A plain wheel stays the page's.
+      c.addEventListener('wheel', (e) => {
+        if (!e.ctrlKey) return;
+        e.preventDefault();
+        this.zoomBy(Math.exp(e.deltaY * 0.01));
+      }, { passive: false });
+      // Safari sends a trackpad pinch as gesture events instead; a touch pinch also fires
+      // them, but the pointer events above already carry it.
+      let g = 1;
+      c.addEventListener('gesturestart', (e) => { e.preventDefault(); g = 1; });
+      c.addEventListener('gesturechange', (e) => {
+        e.preventDefault();
+        if (ps.size >= 2) return;
+        this.zoomBy(g / e.scale);
+        g = e.scale;
+      });
+      // While the scene has the focus: the arrow keys turn it, `.` puts the first view back
+      // (the editor's Frame scene key), and Space held makes a drag pan. None of them
+      // scrolls the page.
       if (!this.hasAttribute('tabindex')) this.tabIndex = 0;
       const keys = { ArrowLeft: [0.15, 0], ArrowRight: [-0.15, 0], ArrowUp: [0, 0.1], ArrowDown: [0, -0.1] };
       this.addEventListener('keydown', (e) => {
+        if (e.altKey || e.ctrlKey || e.metaKey) return;
         const k = keys[e.key];
-        if (!k || e.altKey || e.ctrlKey || e.metaKey) return;
+        if (k) this.turn(k[0], k[1]);
+        else if (e.key === '.') this.reset();
+        else if (e.key === ' ') {
+          this.space = true;
+          if (!this.drag) c.style.cursor = 'move';
+        } else return;
         e.preventDefault();
-        this.turn(k[0], k[1]);
       });
+      const spaceUp = () => {
+        this.space = false;
+        if (!this.drag) c.style.cursor = '';
+      };
+      this.addEventListener('keyup', (e) => {
+        if (e.key === ' ') spaceUp();
+      });
+      this.addEventListener('blur', spaceUp);
     }
   }
 
