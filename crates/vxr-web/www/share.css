@@ -1,0 +1,169 @@
+/* A public link's page (/s/<id>, rendered by worker/shares.ts): the scene in the <voxel-scene>
+   viewer, its name and what a visitor may do with it. shadcn Neutral, dark or light like the
+   editor's System theme. */
+@font-face {
+  font-family: Geist;
+  font-weight: 400;
+  font-display: swap;
+  src: url(/fonts/Geist-Regular.ttf) format("truetype");
+}
+@font-face {
+  font-family: Geist;
+  font-weight: 500;
+  font-display: swap;
+  src: url(/fonts/Geist-Medium.ttf) format("truetype");
+}
+@font-face {
+  font-family: Geist;
+  font-weight: 600;
+  font-display: swap;
+  src: url(/fonts/Geist-SemiBold.ttf) format("truetype");
+}
+
+:root {
+  --bg: #0a0a0a;
+  --fg: #fafafa;
+  --muted: #a1a1a1;
+  --line: #262626;
+  --button: #fafafa;
+  --on-button: #0a0a0a;
+  --hover: #171717;
+  --mark: #fafafa;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #ffffff;
+    --fg: #0a0a0a;
+    --muted: #737373;
+    --line: #e5e5e5;
+    --button: #171717;
+    --on-button: #fafafa;
+    --hover: #f5f5f5;
+    --mark: #171717;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+html {
+  background: var(--bg);
+  color: var(--fg);
+  font: 15px/1.5 Geist, system-ui, sans-serif;
+}
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+a {
+  color: inherit;
+}
+header,
+main,
+footer {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 0 24px;
+}
+header {
+  padding-top: 18px;
+  padding-bottom: 18px;
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 16px;
+  text-decoration: none;
+  color: var(--mark);
+}
+.mark {
+  width: 22px;
+  height: 22px;
+}
+main {
+  flex: 1;
+}
+h1 {
+  margin: 8px 0 16px;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+voxel-scene {
+  border: 1px solid var(--line);
+}
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 14px 0 32px;
+}
+.hint {
+  color: var(--muted);
+  font-size: 13px;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.button {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid var(--button);
+  background: var(--button);
+  color: var(--on-button);
+  font-weight: 500;
+  font-size: 14px;
+  text-decoration: none;
+  transition: opacity 150ms ease;
+}
+.button:hover {
+  opacity: 0.88;
+}
+.button.ghost {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--fg);
+}
+.button.ghost:hover {
+  opacity: 1;
+  background: var(--hover);
+}
+.button:focus-visible,
+.brand:focus-visible,
+footer a:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+}
+footer {
+  padding-top: 18px;
+  padding-bottom: 24px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.gone {
+  max-width: 30em;
+  margin: 18vh auto 0;
+  text-align: center;
+}
+.gone p {
+  color: var(--muted);
+  margin: 0 0 20px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .button {
+    transition: none;
+  }
+}

@@ -208,6 +208,8 @@ mod icon {
     pub const SCAN_SEARCH: char = '\u{e537}';
     pub const ROTATE_CCW: char = '\u{e148}';
     pub const PENCIL: char = '\u{e1f9}';
+    pub const PENCIL_LINE: char = '\u{e4f0}';
+    pub const FILE_OUTPUT: char = '\u{e0c8}';
     pub const SPARKLES: char = '\u{e412}';
     pub const CHECK: char = '\u{e06c}';
     pub const TRIANGLE_ALERT: char = '\u{e193}';
@@ -453,13 +455,39 @@ pub enum Action {
     AddToLibrary,
     /// Download the scene as a `.vox` file, wherever its project is kept (for the host).
     DownloadVox,
+    /// Save As: write the scene to a new file the user picks, which the open scene then is
+    /// (for the host). Where there is no file picker (Safari, Firefox) the host asks for the
+    /// name in the top bar instead ([`Hybrid::start_scene_rename`]), which sends
+    /// [`Action::SaveAsNamed`].
+    SaveAs,
+    /// Save As under the name in [`Hybrid::scene_rename_to`] (for the host).
+    SaveAsNamed,
+    /// Rename the scene to the name in [`Hybrid::scene_rename_to`]: its file, its project and
+    /// its place in the library (for the host).
+    RenameScene,
     /// The account popover's Export library: every scene in the library as one zip of `.vox`
     /// files (for the host).
     ExportLibrary,
     /// The account popover's confirmed Delete account, with the email typed in
     /// `sign_in.confirm` (for the host).
     DeleteAccount,
+    /// File menu's or Cmd-K's Publish to a public link: open the publish dialog, or ask to
+    /// sign in first (for the host).
+    OpenPublish,
+    /// The publish dialog's Publish or Update link: snapshot the scene as it is now, with its
+    /// poster, to the project's public link (for the host).
+    Publish,
+    /// The publish dialog's switch: whether visitors may open a copy and download the `.vox`
+    /// (for the host).
+    ShareCopy(bool),
+    /// The publish dialog's Unpublish: the link stops working (for the host).
+    Unpublish,
+    /// The publish dialog's Copy: the public link to the clipboard (for the host).
+    CopyShareLink,
 }
+
+/// What a dialog draws between its note and its buttons: given the room and the hits.
+type DialogBody<'a> = dyn FnMut(&mut Ui, Rect, &mut Vec<(String, Rect)>) + 'a;
 
 /// The library's card grid: the card's width and height, the gap between cards, the panel's
 /// padding and its header and footer heights.
@@ -484,6 +512,20 @@ pub struct ProjectRow {
     /// It is the open scene.
     pub current: bool,
     pub thumb: Option<egui::TextureId>,
+    /// It has a public link.
+    pub public: bool,
+}
+
+/// What the publish dialog shows for the open scene (set by the editor while it is open).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PublishRow {
+    pub name: String,
+    /// Its public link, once published.
+    pub url: Option<String>,
+    /// Visitors may open a copy and download the `.vox`.
+    pub copy: bool,
+    /// A publish, update or unpublish is in flight.
+    pub busy: bool,
 }
 
 /// The account, where there is sign-in (the browser), for the top bar's account control and
@@ -837,6 +879,9 @@ pub struct Hybrid {
     pub confirm_new: bool,
     /// The close confirm is open: the window is closing with edits not saved (desktop).
     pub confirm_close: bool,
+    /// The publish dialog is open, and what it shows (set by the editor while it is open).
+    pub publish_open: bool,
+    pub publish: Option<PublishRow>,
     /// The library under the top bar's Library crumb is open, its projects and the store's
     /// use and cap in bytes (set by the editor while it is open), and whether Clear was
     /// pressed once.
@@ -924,6 +969,12 @@ pub struct Hybrid {
     rename_focus: bool,
     /// A finished rename for the editor to apply: node or layer and new name.
     pub renamed: Option<(Named, String)>,
+    /// The scene name being typed in the top bar, and whether it names a Save As (as opposed
+    /// to a rename); whether the field still needs focus.
+    scene_rename: Option<(String, bool)>,
+    scene_rename_focus: bool,
+    /// The name [`Action::RenameScene`] or [`Action::SaveAsNamed`] takes, as typed.
+    pub scene_rename_to: Option<String>,
     /// The box being dragged with the select tool, in points.
     pub marquee: Option<Rect>,
     /// A box brush's base is drawn and its height follows the pointer (set by the editor).
@@ -1115,13 +1166,16 @@ const COMMANDS: &[Command] = &[
     Command { label: "Open .vox", keys: &["⌘", "O"], run: |h| h.actions.push(Action::Open) },
     Command { label: "Library", keys: &[], run: |h| h.toggle_projects_by_key() },
     Command { label: "Save .vox", keys: &["⌘", "S"], run: |h| h.actions.push(Action::Save) },
-    Command { label: "Save a copy…", keys: &["⇧", "⌘", "S"], run: |h| h.actions.push(Action::DownloadVox) },
+    Command { label: "Save as…", keys: &["⇧", "⌘", "S"], run: |h| h.actions.push(Action::SaveAs) },
+    Command { label: "Save a copy…", keys: &[], run: |h| h.actions.push(Action::DownloadVox) },
+    Command { label: "Rename scene", keys: &[], run: |h| h.start_scene_rename(false) },
     Command { label: "Sign in", keys: &[], run: |h| h.open_account() },
     Command { label: "Account", keys: &[], run: |h| h.open_account() },
     Command { label: "Add to library", keys: &[], run: |h| h.actions.push(Action::AddToLibrary) },
     Command { label: "Export library", keys: &[], run: |h| h.actions.push(Action::ExportLibrary) },
     Command { label: "Delete account", keys: &[], run: |h| h.open_delete_account() },
     Command { label: "Embed", keys: &[], run: |h| h.actions.push(Action::Embed) },
+    Command { label: "Publish to a public link", keys: &[], run: |h| h.actions.push(Action::OpenPublish) },
     Command { label: "Show palette", keys: &[], run: |h| h.toggle_palette() },
     Command { label: "Edit color", keys: &[], run: |h| h.open_color_edit() },
     Command { label: "Edit material", keys: &[], run: |h| h.open_material_edit() },
@@ -1233,6 +1287,8 @@ impl Hybrid {
             styled: None,
             confirm_new: false,
             confirm_close: false,
+            publish_open: false,
+            publish: None,
             projects_open: false,
             projects: Vec::new(),
             storage: (0, 0),
@@ -1279,6 +1335,9 @@ impl Hybrid {
             renaming: None,
             rename_focus: false,
             renamed: None,
+            scene_rename: None,
+            scene_rename_focus: false,
+            scene_rename_to: None,
             marquee: None,
             lifting: false,
             drag_from: None,
@@ -1761,6 +1820,7 @@ impl Hybrid {
         self.fitted(ctx, |s| s.account_popover(ctx));
         self.fitted(ctx, |s| s.restore_prompt(ctx, screen));
         self.fitted(ctx, |s| s.close_confirm(ctx, screen));
+        self.fitted(ctx, |s| s.publish_dialog(ctx, screen));
         self.marquee(ctx);
         self.fitted(ctx, |s| s.palette_panel(ctx, screen));
         self.fitted(ctx, |s| s.color_editor(ctx, screen));
@@ -1820,6 +1880,10 @@ impl Hybrid {
                 self.renaming = None;
                 return;
             }
+            if self.scene_rename.is_some() && i.consume_key(Modifiers::NONE, Key::Escape) {
+                self.scene_rename = None;
+                return;
+            }
             // Escape drops a tree row being dragged where it came from.
             if self.tree_drag.is_some() && i.consume_key(Modifiers::NONE, Key::Escape) {
                 self.tree_drag = None;
@@ -1874,6 +1938,13 @@ impl Hybrid {
                 }
                 return;
             }
+            // The publish dialog takes every key, as the other dialogs do: Escape closes it.
+            if self.publish_open {
+                if i.consume_key(Modifiers::NONE, Key::Escape) {
+                    self.publish_open = false;
+                }
+                return;
+            }
             // Help closes on Escape from its search field too, after the prompts that take every key (egui drops the field's focus first).
             if self.help.open && self.help.focused && i.consume_key(Modifiers::NONE, Key::Escape) {
                 self.close_help();
@@ -1922,7 +1993,7 @@ impl Hybrid {
                 self.actions.push(Action::Open);
             }
             if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
-                self.actions.push(Action::DownloadVox);
+                self.actions.push(Action::SaveAs);
             }
             if i.consume_key(Modifiers::COMMAND, Key::S) {
                 self.actions.push(Action::Save);
@@ -2136,12 +2207,22 @@ impl Hybrid {
     // the keys and Embed.
     fn top_bar(&mut self, ctx: &Context, screen: Rect) {
         let name = ctx.fonts_mut(|f| f.layout_no_wrap(self.scene_name.clone(), sans(13.0), th().text));
+        // The scene name being typed: the name's slot grows with the text, with room to type.
+        let mut scene_rename = self.scene_rename.take();
+        let mut rename_focus = std::mem::take(&mut self.scene_rename_focus);
+        let mut rename_done = false;
+        let typed_w = scene_rename
+            .as_ref()
+            .map(|(t, _)| ctx.fonts_mut(|f| f.layout_no_wrap(t.clone(), sans(13.0), th().text).size().x));
         let brand = ctx.fonts_mut(|f| f.layout_no_wrap("vxr".into(), brand_font(13.0), th().text));
         let crumb = ctx.fonts_mut(|f| f.layout_no_wrap("Library".into(), sans(13.0), th().muted));
         let crumb_w = 8.0 + 16.0 + 6.0 + crumb.size().x + 8.0;
         // The name, a slot for the unsaved dot (kept so the bar does not shift with each edit)
         // and the chevron.
         let sel_w = 10.0 + name.size().x + 8.0 + 7.0 + 8.0 + 13.0 + 8.0;
+        // The field opens over the same slot, so nothing in the bar moves, and grows only once
+        // the text outgrows it (with room for the cursor).
+        let sel_w = typed_w.map_or(sel_w, |w| sel_w.max(10.0 + w + 16.0 + 10.0));
         // Over the dock, undo and redo are on it.
         let history = !self.touch;
         // Held upright a phone has room for the library and file buttons, the theme, the
@@ -2149,7 +2230,8 @@ impl Hybrid {
         // command list, which the command button opens).
         let slim = self.narrow;
         let w = if slim {
-            4.0 + 2.0 * 36.0 + 4.0
+            // Held upright the name field takes the bar while it is open.
+            4.0 + typed_w.map_or(2.0 * 36.0, |w| (w + 36.0).max(160.0).min(screen.width() - 40.0)) + 4.0
         } else {
             12.0 + LOGO_STEP
                 + brand.size().x
@@ -2171,7 +2253,18 @@ impl Hybrid {
                     .line_segment([pos2(*x + 0.5, cy - 10.0), pos2(*x + 0.5, cy + 10.0)], Stroke::new(1.0, th().line));
                 *x += 7.0;
             };
-            if slim {
+            if let Some((text, _)) = scene_rename.as_mut().filter(|_| slim) {
+                let field = Rect::from_min_max(pos2(rect.left() + 4.0, cy - 14.0), pos2(rect.right() - 4.0, cy + 14.0));
+                self.hits.insert("scene-rename".into(), field);
+                rename_done = Self::name_field(
+                    ui,
+                    (field, 7),
+                    field.shrink2(vec2(10.0, 0.0)),
+                    text,
+                    &mut rename_focus,
+                    ("scene-rename", 13.0, true),
+                );
+            } else if slim {
                 x = rect.left() + 4.0;
                 let r = tbtn_on(ui, &mut x, cy, Some(icon::FOLDER), "", "library", true, self.projects_open);
                 self.hits.insert("library".into(), r.rect);
@@ -2221,33 +2314,54 @@ impl Hybrid {
                 x += SLASH_W;
                 // #scene-select: the scene's name, which opens the file menu.
                 let sel = Rect::from_min_size(pos2(x, cy - 14.0), vec2(sel_w, 28.0));
-                let resp = ui.interact(sel, Id::unique("scene-select"), Sense::click());
                 self.hits.insert("scene-select".into(), sel);
-                if resp.clicked() {
-                    self.toggle_file_menu();
+                if let Some((text, _)) = scene_rename.as_mut() {
+                    // Rename: a field in place of the name, the chevron and the unsaved dot, its
+                    // text where the name was.
+                    self.hits.insert("scene-rename".into(), sel);
+                    rename_done = Self::name_field(
+                        ui,
+                        (sel, 7),
+                        sel.shrink2(vec2(10.0, 0.0)),
+                        text,
+                        &mut rename_focus,
+                        ("scene-rename", 13.0, true),
+                    );
+                    x = sel.right();
+                } else {
+                    let resp = ui.interact(sel, Id::unique("scene-select"), Sense::click());
+                    if resp.clicked() {
+                        self.toggle_file_menu();
+                    }
+                    let plate = pressed(sel, &resp);
+                    let p = ui.painter();
+                    p.rect(
+                        plate,
+                        CornerRadius::same(7),
+                        th().tint(10),
+                        Stroke::new(1.0, th().line),
+                        StrokeKind::Inside,
+                    );
+                    if self.file_menu {
+                        p.rect_filled(plate, CornerRadius::same(7), th().accent_bg);
+                    } else if resp.hovered() {
+                        p.rect_filled(plate, CornerRadius::same(7), th().hover);
+                    }
+                    let nx = plate.left() + 10.0;
+                    let name_w = name.size().x;
+                    p.galley(pos2(nx, cy - name.size().y / 2.0), name, th().text);
+                    if self.unsaved {
+                        p.circle_filled(pos2(nx + name_w + 8.0 + 3.5, cy), 3.5, th().mid);
+                    }
+                    p.text(
+                        pos2(plate.right() - 13.0, cy),
+                        Align2::CENTER_CENTER,
+                        icon::CHEVRON_DOWN,
+                        icon_font(12.0),
+                        th().muted,
+                    );
+                    x = sel.right();
                 }
-                let plate = pressed(sel, &resp);
-                let p = ui.painter();
-                p.rect(plate, CornerRadius::same(7), th().tint(10), Stroke::new(1.0, th().line), StrokeKind::Inside);
-                if self.file_menu {
-                    p.rect_filled(plate, CornerRadius::same(7), th().accent_bg);
-                } else if resp.hovered() {
-                    p.rect_filled(plate, CornerRadius::same(7), th().hover);
-                }
-                let nx = plate.left() + 10.0;
-                let name_w = name.size().x;
-                p.galley(pos2(nx, cy - name.size().y / 2.0), name, th().text);
-                if self.unsaved {
-                    p.circle_filled(pos2(nx + name_w + 8.0 + 3.5, cy), 3.5, th().mid);
-                }
-                p.text(
-                    pos2(plate.right() - 13.0, cy),
-                    Align2::CENTER_CENTER,
-                    icon::CHEVRON_DOWN,
-                    icon_font(12.0),
-                    th().muted,
-                );
-                x = sel.right();
             }
             if !history {
                 return;
@@ -2268,6 +2382,18 @@ impl Hybrid {
                 }
             }
         });
+        if rename_done && let Some((text, save_as)) = scene_rename.take() {
+            let stem = self.scene_name.strip_suffix(".vox").unwrap_or(&self.scene_name);
+            if save_as {
+                self.scene_rename_to = Some(text);
+                self.actions.push(Action::SaveAsNamed);
+            } else if text.trim() != stem {
+                self.scene_rename_to = Some(text);
+                self.actions.push(Action::RenameScene);
+            }
+        }
+        self.scene_rename = scene_rename;
+        self.scene_rename_focus = rename_focus;
         if let Some((at, label, keys)) = tip {
             // Below the button: above it is the window's edge.
             tooltip(ctx, at, label, keys, Some((Rect::from_min_max(pos2(-1e6, -1e6), pos2(1e6, at.top())), true)));
@@ -3117,32 +3243,52 @@ impl Hybrid {
 
     /// The in-place rename field over a row's name; true once it loses focus (done).
     fn rename_field(ui: &mut egui::Ui, name_r: Rect, text: &mut String, focus: &mut bool) -> bool {
+        Self::name_field(ui, (name_r.expand2(vec2(4.0, 0.0)), 6), name_r, text, focus, ("tree-rename", 12.0, false))
+    }
+
+    /// The rename field over a name drawn in `size` points; true once it loses focus (done).
+    /// With `select` it takes focus with its text selected, so typing replaces it.
+    fn name_field(
+        ui: &mut egui::Ui,
+        (frame, radius): (Rect, u8),
+        name_r: Rect,
+        text: &mut String,
+        focus: &mut bool,
+        (id, size, select): (&str, f32, bool),
+    ) -> bool {
         ui.painter().rect(
-            name_r.expand2(vec2(4.0, 0.0)),
-            CornerRadius::same(6),
+            frame,
+            CornerRadius::same(radius),
             th().tint(9),
             Stroke::new(1.0, th().ring),
             StrokeKind::Inside,
         );
+        let id = Id::unique(id);
+        let chars = text.chars().count();
         let edit = egui::TextEdit::singleline(text)
-            .id(Id::unique("tree-rename"))
-            .font(sans(12.0))
+            .id(id)
+            .font(sans(size))
             .text_color(th().text)
             .frame(egui::Frame::NONE)
             .margin(egui::Margin::ZERO)
             .desired_width(name_r.width());
-        let line = ui.fonts_mut(|f| f.row_height(&sans(12.0)));
+        let line = ui.fonts_mut(|f| f.row_height(&sans(size)));
         let text_r = Rect::from_center_size(name_r.center(), vec2(name_r.width(), line));
         let out = ui.put(text_r, edit);
         if std::mem::take(focus) {
             out.request_focus();
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id).filter(|_| select) {
+                let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(chars));
+                state.cursor.set_char_range(Some(all));
+                state.store(ui.ctx(), id);
+            }
             false
         } else {
             out.lost_focus()
         }
     }
 
-    // The file menu under the scene name: New, Open, Save, Save a copy, then the exports,
+    // The file menu under the scene name: New, Open, Save, Save as, Save a copy, Rename, then the exports,
     // each with its key or what it writes. A row runs its action and closes the menu; so do
     // Escape and a click outside.
     fn file_menu(&mut self, ctx: &Context) {
@@ -3159,12 +3305,20 @@ impl Hybrid {
             ctx.animate_bool_with_time(key, false, 0.0);
             return;
         }
-        let entries = [
+        let mut entries = vec![
             Entry::Row("file-new", icon::FILE_PLUS, "New scene", KEY[0]),
             Entry::Row("file-open", icon::FOLDER_OPEN, "Open from disk…", KEY[1]),
             Entry::Sep,
             Entry::Row("file-save", icon::DOWNLOAD, "Save", KEY[2]),
-            Entry::Row("file-copy", icon::COPY, "Save a copy…", KEY[3]),
+            Entry::Row("file-save-as", icon::FILE_OUTPUT, "Save as…", KEY[3]),
+            Entry::Row("file-copy", icon::COPY, "Save a copy…", ""),
+            Entry::Row("file-rename", icon::PENCIL_LINE, "Rename…", ""),
+        ];
+        // Publishing needs an account, so it shows where there is sign-in.
+        if self.account.is_some() {
+            entries.push(Entry::Row("file-publish", icon::GLOBE, "Publish to a public link…", ""));
+        }
+        entries.extend([
             Entry::Sep,
             Entry::Head("EXPORT"),
             Entry::Row("export-render", icon::IMAGE_DOWN, "Render PNG", "R"),
@@ -3182,7 +3336,7 @@ impl Hybrid {
             Entry::Head("IMPORT"),
             Entry::Row("import-palette", icon::PALETTE, "Palette…", ".png .hex .gpl"),
             Entry::Row("import-image", icon::IMAGE_UP, "Image as voxels…", ".png"),
-        ];
+        ]);
         let height = |e: &Entry| match e {
             Entry::Head(_) => 26.0,
             Entry::Sep => 9.0,
@@ -3282,7 +3436,10 @@ impl Hybrid {
             Some("file-new") => self.request_new(),
             Some("file-open") => self.actions.push(Action::Open),
             Some("file-save") => self.actions.push(Action::Save),
+            Some("file-save-as") => self.actions.push(Action::SaveAs),
             Some("file-copy") => self.actions.push(Action::DownloadVox),
+            Some("file-rename") => self.start_scene_rename(false),
+            Some("file-publish") => self.actions.push(Action::OpenPublish),
             Some("export-render") => {
                 if !self.render_panel {
                     self.toggle_render_panel();
@@ -3943,6 +4100,123 @@ impl Hybrid {
         }
     }
 
+    /// The publish dialog: the open scene's public link (once published) with Copy, whether
+    /// visitors may open a copy, and Publish or Update link, and Unpublish.
+    fn publish_dialog(&mut self, ctx: &Context, screen: Rect) {
+        if !self.publish_open {
+            return;
+        }
+        let Some(row) = self.publish.clone() else { return };
+        let (title, note) = match &row.url {
+            None => (
+                "Publish to a public link",
+                format!(
+                    "Anybody with the link can see {} as it is now. Later edits stay private until you update the link.",
+                    row.name
+                ),
+            ),
+            Some(_) => (
+                "Public link",
+                format!(
+                    "Anybody with the link can see the snapshot of {}. Update link shows your edits since.",
+                    row.name
+                ),
+            ),
+        };
+        let url = row.url.clone();
+        let mut copy_link = false;
+        let mut flip = false;
+        let body_h = if url.is_some() { 12.0 + 36.0 + 8.0 + 32.0 } else { 12.0 + 32.0 };
+        let mut body = |ui: &mut Ui, room: Rect, hits: &mut Vec<(String, Rect)>| {
+            let p = ui.painter().clone();
+            let mut y = room.top() + 12.0;
+            if let Some(url) = &url {
+                let field = Rect::from_min_size(pos2(room.left(), y), vec2(room.width(), 36.0));
+                p.rect_filled(field, CornerRadius::same(8), th().hover);
+                p.rect_stroke(field, CornerRadius::same(8), Stroke::new(1.0, th().line), StrokeKind::Inside);
+                let label = p.layout_no_wrap("Copy".into(), sans_semibold(12.0), th().text);
+                let b = Rect::from_min_size(
+                    pos2(field.right() - 4.0 - label.size().x - 20.0, field.top() + 4.0),
+                    vec2(label.size().x + 20.0, 28.0),
+                );
+                let resp = ui.interact(b, Id::unique("publish-copy-link"), Sense::click());
+                p.rect_filled(b, CornerRadius::same(6), if resp.hovered() { th().line } else { th().panel_solid });
+                p.galley(pos2(b.left() + 10.0, b.center().y - label.size().y / 2.0), label, th().text);
+                hits.push(("publish-copy-link".into(), b));
+                copy_link |= resp.clicked();
+                let mut job = LayoutJob::default();
+                job.append(url, 0.0, TextFormat { font_id: mono(11.5), color: th().text, ..Default::default() });
+                job.wrap.max_width = b.left() - 8.0 - (field.left() + 12.0);
+                job.wrap.max_rows = 1;
+                job.wrap.break_anywhere = true;
+                let g = ctx.fonts_mut(|f| f.layout_job(job));
+                p.galley(pos2(field.left() + 12.0, field.center().y - g.size().y / 2.0), g, th().text);
+                hits.push(("publish-url".into(), field));
+                y = field.bottom() + 8.0;
+            }
+            let r = Rect::from_min_size(pos2(room.left() - 6.0, y), vec2(room.width() + 12.0, 32.0));
+            let resp = ui.interact(r, Id::unique("publish-allow-copy"), Sense::click());
+            hits.push(("publish-allow-copy".into(), r));
+            if resp.hovered() {
+                p.rect_filled(r, CornerRadius::same(7), th().hover);
+            }
+            let cy = r.center().y;
+            let b = Rect::from_center_size(pos2(r.left() + 13.0, cy), vec2(14.0, 14.0));
+            if row.copy {
+                p.rect_filled(b, CornerRadius::same(4), th().accent);
+                p.text(b.center(), Align2::CENTER_CENTER, icon::CHECK, icon_font(11.0), th().on_accent);
+            } else {
+                p.rect_stroke(b, CornerRadius::same(4), Stroke::new(1.0, th().faint), StrokeKind::Inside);
+            }
+            p.text(
+                pos2(r.left() + 30.0, cy),
+                Align2::LEFT_CENTER,
+                "Let visitors open a copy and download the .vox",
+                sans(12.5),
+                th().text,
+            );
+            flip |= resp.clicked();
+        };
+        let published = row.url.is_some();
+        let go = if row.busy {
+            "Publishing…"
+        } else if published {
+            "Update link"
+        } else {
+            "Publish"
+        };
+        let buttons = [("publish-go", go), ("publish-cancel", if published { "Close" } else { "Cancel" })];
+        let left = published.then_some(("publish-unpublish", "Unpublish"));
+        let picked = Self::dialog_with(
+            ctx,
+            screen,
+            &mut self.hits,
+            "publish-dialog",
+            title,
+            &note,
+            body_h,
+            &mut body,
+            &buttons,
+            left,
+        );
+        if copy_link {
+            self.actions.push(Action::CopyShareLink);
+        }
+        // While a publish is in flight the dialog stays as it is: one change at a time.
+        if row.busy {
+            return;
+        }
+        if flip {
+            self.actions.push(Action::ShareCopy(!row.copy));
+        }
+        match picked {
+            Some(0) => self.actions.push(Action::Publish),
+            Some(1) => self.publish_open = false,
+            Some(_) => self.actions.push(Action::Unpublish),
+            None => {}
+        }
+    }
+
     /// A centred dialog over a dimmed screen: a title, a note and buttons from the right (the
     /// first is the accent one), with `left` on its own at the left. Returns the button
     /// clicked: its index in `buttons`, or `buttons.len()` for `left`.
@@ -3957,6 +4231,24 @@ impl Hybrid {
         buttons: &[(&str, &str)],
         left: Option<(&str, &str)>,
     ) -> Option<usize> {
+        Self::dialog_with(ctx, screen, hits_out, id, title, note, 0.0, &mut |_, _, _| {}, buttons, left)
+    }
+
+    /// [`Self::dialog`] with `body_h` points of the dialog's own between the note and the
+    /// buttons, drawn by `body` (given the room, at the dialog's inner width, and the hits).
+    #[allow(clippy::too_many_arguments)]
+    fn dialog_with(
+        ctx: &Context,
+        screen: Rect,
+        hits_out: &mut HashMap<String, Rect>,
+        id: &str,
+        title: &str,
+        note: &str,
+        body_h: f32,
+        body: &mut DialogBody,
+        buttons: &[(&str, &str)],
+        left: Option<(&str, &str)>,
+    ) -> Option<usize> {
         Area::new(Id::unique(format!("{id}-backdrop")))
             .fade_in(false)
             .order(Order::Foreground)
@@ -3966,7 +4258,7 @@ impl Hybrid {
                 ui.painter().rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha(64));
                 ui.allocate_rect(screen, Sense::click_and_drag());
             });
-        let w = 320.0;
+        let w = if body_h > 0.0 { 380.0_f32.min(screen.width() - 24.0) } else { 320.0 };
         let mut job = LayoutJob::default();
         job.append(
             note,
@@ -3975,15 +4267,20 @@ impl Hybrid {
         );
         job.wrap.max_width = w - 32.0;
         let note = ctx.fonts_mut(|f| f.layout_job(job));
-        // Title, note, and the buttons' row 16 below it.
-        let h = 40.0 + note.size().y + 16.0 + 32.0 + 16.0;
+        // Title, note, the body, and the buttons' row 16 below it.
+        let h = 40.0 + note.size().y + body_h + 16.0 + 32.0 + 16.0;
         let rect = Rect::from_center_size(screen.center(), vec2(w, h));
         let mut hits = Vec::new();
         let mut picked = None;
         Self::panel(ctx, id, rect, Order::Foreground, |ui, rect| {
             let title = ui.painter().layout_no_wrap(title.into(), sans_semibold(13.0), th().text);
             ui.painter().galley(pos2(rect.left() + 16.0, rect.top() + 16.0), title, th().text);
+            let below = rect.top() + 40.0 + note.size().y;
             ui.painter().galley(pos2(rect.left() + 16.0, rect.top() + 40.0), note, th().muted);
+            if body_h > 0.0 {
+                let room = Rect::from_min_size(pos2(rect.left() + 16.0, below), vec2(rect.width() - 32.0, body_h));
+                body(ui, room, &mut hits);
+            }
             let by = rect.bottom() - 16.0 - 32.0;
             let mut right = rect.right() - 16.0;
             let ghost = |ui: &mut Ui, at: Rect, label: Arc<egui::Galley>, hit: &str| {
@@ -4196,6 +4493,13 @@ impl Hybrid {
                         if row.unsaved {
                             p.circle_filled(pv.right_top() + vec2(-9.0, 9.0), 3.5, th().mid);
                         }
+                        if row.public {
+                            // A public link: a globe chip in the preview's corner.
+                            let chip = Rect::from_min_size(pv.left_bottom() + vec2(6.0, -26.0), vec2(20.0, 20.0));
+                            p.rect_filled(chip, CornerRadius::same(6), th().panel_solid);
+                            p.rect_stroke(chip, CornerRadius::same(6), Stroke::new(1.0, th().line), StrokeKind::Inside);
+                            p.text(chip.center(), Align2::CENTER_CENTER, icon::GLOBE, icon_font(12.0), th().text);
+                        }
                     }
                 }
                 let (name, when) = match row {
@@ -4294,6 +4598,7 @@ impl Hybrid {
         let signed_in = self.account.as_ref().map(|a| a.signed_in);
         match label {
             "Sign in" => signed_in == Some(false),
+            "Publish to a public link" => signed_in.is_some(),
             "Account" | "Export library" | "Delete account" => signed_in == Some(true),
             "Add to library" => signed_in == Some(true) && self.account.as_ref().is_some_and(|a| a.can_add),
             _ => true,
@@ -4330,6 +4635,33 @@ impl Hybrid {
             (false, _) => "OBJ, slices and sprite exports take the whole scene".to_string(),
             (true, 0) => "OBJ, slices and sprite exports take only the selection, once voxels are selected".to_string(),
             (true, _) => format!("OBJ, slices and sprite exports take only the selection ({})", self.selection_hint()),
+        }
+    }
+
+    /// Open the field over the scene name in the top bar, its name without `.vox` selected:
+    /// Enter (or a click elsewhere) renames the scene, or (`save_as`) saves it as a new file
+    /// of that name, and Escape leaves it as it was.
+    pub fn start_scene_rename(&mut self, save_as: bool) {
+        self.file_menu = false;
+        self.cmdk = None;
+        self.sign_in.open = false;
+        self.projects_open = false;
+        self.theme_menu = false;
+        let name = &self.scene_name;
+        let stem = name.strip_suffix(".vox").or_else(|| name.strip_suffix(".VOX")).unwrap_or(name);
+        self.scene_rename = Some((stem.to_string(), save_as));
+        self.scene_rename_focus = true;
+    }
+
+    /// Whether the top bar's name field is open: for a Save As when `save_as`.
+    pub fn scene_renaming(&self) -> Option<bool> {
+        self.scene_rename.as_ref().map(|r| r.1)
+    }
+
+    /// Type `text` into the open name field in place of what it holds (the headless check).
+    pub fn set_scene_rename_text(&mut self, text: &str) {
+        if let Some((t, _)) = &mut self.scene_rename {
+            *t = text.into();
         }
     }
 
@@ -7341,6 +7673,7 @@ mod tests {
                         unsaved: k % 2 == 0,
                         current: k == 0,
                         thumb: None,
+                        public: k == 1,
                     })
                     .collect();
                 h.storage = (180 << 20, 200 << 20);
