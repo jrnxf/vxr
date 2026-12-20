@@ -1165,3 +1165,152 @@ fn several_picked_rows_show_selected_together_and_group_as_one() {
     assert!(s.undo());
     assert!(s.world().unwrap().tree.children(0).contains(&slab));
 }
+
+/// A save that cannot patch the file's chunks rebuilds the scene graph. The rebuild must
+/// still be lossless for what the edits did not touch: an animated object keeps its
+/// keyframes, its shape frames and attributes vxr does not know.
+#[test]
+fn a_rebuilt_save_keeps_keyframes_shape_frames_and_unknown_attributes() {
+    let (mut doc, mut w) = open(&fixture("17-animation"));
+    let mover = find(&w, "mover");
+    // A second object over 256 on an axis forces the rebuild.
+    let mut long = vxr_core::BrickMap::new([300, 1, 1]);
+    for x in 0..300 {
+        long.set(x, 0, 0, 3);
+    }
+    let added = w.add_object_after(mover, &long, [20, 0, 0]).unwrap();
+    w.set_name(added, Some("long"));
+    assert_eq!(w.save_into(&mut doc).unwrap(), WorldSave::Rebuilt);
+    let bytes = doc.write();
+    let back = Document::read(&bytes).unwrap();
+    let scene = back.scene().unwrap();
+    let trn = scene
+        .nodes
+        .values()
+        .find_map(|n| match n {
+            vxr_vox::scene::Node::Transform(t) if t.attrs.get("_name") == Some(&b"mover"[..]) => Some(t),
+            _ => None,
+        })
+        .expect("mover is still there");
+    assert_eq!(trn.attrs.get("_loop"), Some(&b"1"[..]), "an attribute vxr does not edit is kept");
+    let keys: Vec<_> = trn.frames.iter().map(|f| f.get("_f").map(<[u8]>::to_vec)).collect();
+    assert_eq!(keys, [Some(b"0".to_vec()), Some(b"10".to_vec()), Some(b"20".to_vec())], "the keyframes are kept");
+    let Some(vxr_vox::scene::Node::Shape(shape)) = scene.nodes.get(&trn.child) else { panic!("mover is a shape") };
+    let frames: Vec<_> = shape.models.iter().map(|(_, d)| d.get("_f").map(<[u8]>::to_vec)).collect();
+    assert_eq!(frames, [Some(b"0".to_vec()), Some(b"10".to_vec())], "the shape's model frames are kept");
+    // The two frames still show the red and the blue cube, and the long object is blocks.
+    let cube = |m: i32| scene.models[m as usize].effective_voxels();
+    assert_eq!((cube(shape.models[0].0).len(), cube(shape.models[1].0).len()), (27, 27));
+    assert_ne!(cube(shape.models[0].0)[0][3], cube(shape.models[1].0)[0][3], "red, then blue");
+    let (_, reopened) = open(&bytes);
+    assert!(matches!(reopened.tree.nodes[find(&reopened, "long")].kind, NodeKind::Group(_)));
+}
+
+/// The one thing a save changes that the user did not ask for is said in words: an object
+/// over 256 on an axis becomes a group of blocks. A save that keeps the scene as it is says
+/// nothing.
+#[test]
+fn a_save_that_splits_an_object_into_blocks_says_so() {
+    use vxr_core::files::vox_bytes_noted;
+    let plain = vxr_core::Scene::from_vox(&fixture("17-animation")).unwrap();
+    assert_eq!(vox_bytes_noted(&plain).unwrap().1, None, "an unedited file has nothing to say");
+    let mut scene = vxr_core::Scene::from_vox(&fixture("17-animation")).unwrap();
+    // A file with one object opens in that object's model: the world tools need the world.
+    assert!(scene.show_world());
+    scene
+        .edit_world(|w| {
+            let mut long = vxr_core::BrickMap::new([300, 1, 1]);
+            for x in 0..300 {
+                long.set(x, 0, 0, 3);
+            }
+            let mover = (0..w.tree.nodes.len()).find(|&i| w.tree.nodes[i].name.as_deref() == Some(&b"mover"[..]));
+            w.add_object_after(mover.unwrap(), &long, [20, 0, 0]).is_some()
+        })
+        .unwrap();
+    let (bytes, note) = vox_bytes_noted(&scene).unwrap();
+    let note = note.expect("a split object is named");
+    assert!(note.contains("saved as a group of blocks") && note.contains("256"), "{note}");
+    // Opened again, the file holds the blocks, so the next save has nothing to say.
+    let again = vxr_core::Scene::from_vox(&bytes).unwrap();
+    assert_eq!(vox_bytes_noted(&again).unwrap().1, None);
+}
+
+/// A hostile file: object offsets at the ends of i32. Opening it and showing or editing its
+/// world must give an error or a scene, never an arithmetic overflow (a panic in a debug
+/// build, wrong offsets in a release build).
+#[test]
+fn offsets_at_the_ends_of_i32_never_overflow() {
+    const FAR: i32 = vxr_core::world::MAX_OFFSET;
+    for t in [i32::MAX, i32::MAX - 1, i32::MIN, i32::MIN + 1, 1 << 30, -(1 << 30), FAR, -FAR, FAR + 1, FAR / 2] {
+        for nest in [false, true] {
+            let mut b = Builder::new(200);
+            let m = b.model([2, 2, 2], vec![[0, 0, 0, 1], [1, 1, 1, 2]]);
+            let far = SceneNode::shape(m, None, [t, t, t]).named("far");
+            // Beside it, so the world is small however far away it is.
+            let n = if t > 0 { t - 4 } else { t + 4 };
+            let near = SceneNode::shape(m, None, [n, n, n]).named("near");
+            b.root = if nest { vec![SceneNode::group(None, [t, t, t], vec![far, near])] } else { vec![far, near] };
+            let bytes = b.build().write();
+            // The embed's open path reads the same file.
+            let _ = vxr_core::bricks::open(&bytes);
+            let opened = vxr_core::Scene::from_vox(&bytes);
+            // Only offsets within MAX_OFFSET of the origin open, counted down the groups.
+            let far = if nest { 2 * (t as i64).abs() } else { (t as i64).abs() };
+            assert_eq!(opened.is_ok(), far <= FAR as i64, "offset {t}, nested {nest}: {:?}", opened.as_ref().err());
+            let Ok(mut scene) = opened else { continue };
+            // The composed world, a cell lookup in it, an edit and a save.
+            scene.show_world();
+            let w = scene.world().expect("an opened file has a world");
+            let _ = w.object_at([0, 0, 0]);
+            let _ = w.object_at([t, t, t]);
+            // A move past the bound does nothing, and a move within it lands.
+            let moved = scene
+                .edit_world(|w| {
+                    let i = (0..w.tree.nodes.len())
+                        .find(|&i| w.tree.nodes[i].name.as_deref() == Some(&b"near"[..]))
+                        .unwrap();
+                    let before = w.world_transform(i).t;
+                    w.move_by(i, [i32::MAX, i32::MIN, i32::MAX]);
+                    let stayed = w.world_transform(i).t;
+                    w.move_by(i, [if t > 0 { -3 } else { 3 }, 0, 0]);
+                    (before == stayed, before == w.world_transform(i).t)
+                })
+                .unwrap();
+            assert_eq!(moved, (true, false), "offset {t}, nested {nest}");
+            let _ = scene.to_vox();
+        }
+    }
+}
+
+/// A hostile file: a node id at the end of i32 leaves no id for a new object. Adding one and
+/// saving must give an error, never an overflow.
+#[test]
+fn node_ids_at_the_end_of_i32_are_an_error_not_an_overflow() {
+    use vxr_vox::chunk::{Nshp, Ntrn};
+    let mut b = Builder::new(200);
+    let m = b.model([2, 2, 2], vec![[0, 0, 0, 1]]);
+    b.root = vec![SceneNode::shape(m, None, [0, 0, 0])];
+    let mut raw = b.build();
+    // A stray pair of nodes with the last two ids.
+    let stray = Ntrn {
+        id: i32::MAX - 1,
+        attrs: Default::default(),
+        child: i32::MAX,
+        reserved: -1,
+        layer: -1,
+        frames: vec![Default::default()],
+        extra: vec![],
+    };
+    raw.chunks.push(vxr_vox::Chunk::new(chunk::NTRN, stray.encode()));
+    let shape =
+        Nshp { id: i32::MAX, attrs: Default::default(), models: vec![(m as i32, Default::default())], extra: vec![] };
+    raw.chunks.push(vxr_vox::Chunk::new(chunk::NSHP, shape.encode()));
+    let bytes = raw.write();
+    let Ok(doc) = Document::read(&bytes) else { return };
+    let Ok(mut w) = World::from_doc(&doc) else { return };
+    let mut doc = doc;
+    let first = w.objects()[0];
+    w.copy(first, true).unwrap();
+    // Either the file is rebuilt with fresh ids, or the save says why not.
+    let _ = w.save_into(&mut doc);
+}

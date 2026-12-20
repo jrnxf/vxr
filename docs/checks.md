@@ -14,6 +14,18 @@ What each check in `AGENTS.md` "Build and test" exercises, and the page API `che
 
 - `cargo test -p vxr-app --bin vxr`: the plain form `vxr [scene.vox]` (a file that is there opens, a missing file, a second argument and an unknown flag are errors, a mistyped command names the one meant, `--help` and `--version` work after other arguments, and the main help lists every command and flag); `setup` and `pair` against a fake agent CLI (register, replace, a second run that changes nothing, a server of the same name that is not vxr's left alone, the removed entry put back when the add fails, `--remove` taking out only vxr's servers, `/vxr` and the Spotlight link, and the line that names `~/vxr` when it is made). `cargo test -p vxr-mcp`: `probe` tells a bridge from another program on the port, and the bridge logs nothing for it. `cargo test -p vxr-app`: a library row whose id is not an id the Worker makes is not listed.
 
+## A rebuilt save
+
+- `cargo test -p vxr-core --test world`: `a_rebuilt_save_keeps_keyframes_shape_frames_and_unknown_attributes` (the animation fixture with an object over 256 added: the save rebuilds the scene graph, and the animated node keeps its three keyframes, `_loop` and both shape frames) and `a_save_that_splits_an_object_into_blocks_says_so` (the note is there for that save and for no other). `cargo test -p vxr-mcp`: files mode's `save` answer carries the note.
+
+## Fuzz smoke (`crates/vxr-core/fuzz/smoke`)
+
+- `./dev --fuzz crates/vxr-core/fuzz/smoke [seconds]`: builds the five fuzz targets (`scene_from_vox`, `bricks_decode`, `embed_open`, `palette_parse`, `image_decode`), seeds the corpora from the generated fixtures and the island, and runs each target for 60 seconds. It fails when a target does not build, when a run crashes, or when a target in `Cargo.toml` is missing from the script. CI runs it on every pull request (the Fuzz smoke job) and keeps a crash input as an artifact. The world tests (`crates/vxr-core/tests/world.rs`) hold the cases it guards by name: a file with offsets or node ids at the ends of i32 is refused or edited without a panic.
+
+## What CI runs
+
+- `.github/workflows/ci.yml`: Check (fmt, clippy, the wasm build, `cargo test` on a software GPU), UI checks (`--shot`, which also fails when the `ok` count is under `SHOT_FLOOR`), Fuzz smoke and Worker (typecheck, lint, format, tests).
+
 ## Export never replaces a file it did not write
 
 - `cargo test -p vxr-mcp`: `export_never_replaces_a_file_it_did_not_write_unless_told_to` (files mode: a user's `castle.png` stops an OBJ export with nothing written, another path works, a file this session exported is replaced again, `overwrite: true` replaces, no temporary file is left). `cargo test -p vxr-app --bin vxr`: the desktop OBJ export finds and names the `.mtl` and `.png` it would replace (the dialog itself needs a window, so it is not driven).
