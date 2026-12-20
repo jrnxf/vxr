@@ -46,6 +46,8 @@ Verify each point before acting on it.
 ## Release wiring
 
 - [ ] Wire the Linux tarball into `release.yml` once it exists.
+- [ ] Workers Builds follows the `release` branch: the `vxr` Worker's production branch is `release`, and the `vxr-preview` trigger excludes `release` instead of `main` (`docs/deploy.md`, step 5). Until then every merge to `main` still goes live, and the release job's push to `release` deploys nothing.
+- [ ] Optional: a ruleset on `release` that blocks deletion and force-pushes. No ruleset covers `release` today, and the release job only fast-forwards it.
 
 ## Open owner decisions
 

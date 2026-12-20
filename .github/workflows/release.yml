@@ -3,7 +3,9 @@ name: Release
 # Pushing a tag v<version> builds the desktop app as vxr.app holding one universal binary (Apple
 # silicon and Intel), packed in vxr-<version>-universal-apple-darwin.tar.gz with its .sha256,
 # publishes the tag's GitHub release with both attached, then points the Homebrew formula at it, so
-# `brew install jrnxf/tap/vxr` installs vxr without compiling. The archive holds one directory of
+# `brew install jrnxf/tap/vxr` installs vxr without compiling. Last, it fast-forwards the release
+# branch to the tag's commit, and Cloudflare Workers Builds deploys https://vxr.jrnxf.co from it, so
+# the web app and the download go out together. The archive holds one directory of
 # the same name, with vxr.app (crates/vxr-app/bundle), README.md and THIRD_PARTY.md (the
 # notices for every Rust crate compiled in, from cargo-about and about.toml).
 #
@@ -340,3 +342,35 @@ jobs:
           git push
         env:
           TAG: ${{ github.ref_name }}
+
+  web:
+    name: Move release to the tag (deploys the web app)
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    # Last, so the web app goes live with the new download and only when the release is complete.
+    needs: [release, tap]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # To push the release branch.
+      contents: write
+    steps:
+      # Workers Builds deploys https://vxr.jrnxf.co from each push to the release branch (README.md
+      # "Deploy"). A fast-forward only: a tag that is not ahead of release fails here, and the job
+      # never force-pushes.
+      - name: Fast-forward release to the tag's commit
+        run: |
+          git init --quiet
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY"
+          git config http.https://github.com/.extraheader \
+            "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git fetch --quiet --no-tags origin "$GITHUB_SHA" "+refs/heads/release:refs/remotes/origin/release" || {
+            echo "::error::Could not fetch the release branch. Create it at the commit production runs."
+            exit 1
+          }
+          git merge-base --is-ancestor origin/release "$GITHUB_SHA" || {
+            echo "::error::release ($(git rev-parse origin/release)) is not an ancestor of $GITHUB_REF_NAME ($GITHUB_SHA), so it cannot fast-forward. The web app was not deployed."
+            exit 1
+          }
+          git push origin "$GITHUB_SHA:refs/heads/release"
+        env:
+          GH_TOKEN: ${{ github.token }}

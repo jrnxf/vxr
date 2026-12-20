@@ -22,4 +22,4 @@ Order rules: #86 after #85 (stacked on it), #96 after #89 and #91, #93 before #9
 - [ ] #95: third-party notices ship with the site, the embed and the app.
 - [ ] #96: README front page, CONTRIBUTING, SECURITY, bug template.
 - [ ] #97: the embed check runs in headless Chrome in CI.
-- [ ] Production is deployed from main after the Worker changes, and `crates/vxr-web/check-live` answers 200 on every call.
+- [ ] Production is deployed from `release` (the next `v*` tag) after the Worker changes, and `crates/vxr-web/check-live` answers 200 on every call.
