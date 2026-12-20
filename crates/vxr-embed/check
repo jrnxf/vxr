@@ -56,4 +56,4 @@ shot poster
 results+=$'\n'"$(stage wide)"
 
 echo "$results"
-[ -n "$results" ] && ! grep -q '^FAIL' <<<"$results" && [ "$(grep -c '^ok' <<<"$results")" -eq 33 ]
+[ -n "$results" ] && ! grep -q '^FAIL' <<<"$results" && [ "$(grep -c '^ok' <<<"$results")" -eq 35 ]
