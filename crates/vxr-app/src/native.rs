@@ -205,6 +205,25 @@ impl Platform for Desktop {
         Ok(Some(Saved { name: file_name(&path), path: Some(path), ..Default::default() }))
     }
 
+    fn save_vox_as(
+        &mut self,
+        current: Option<&Path>,
+        _project: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<Option<Saved>, String> {
+        let mut dialog = rfd::FileDialog::new().add_filter("MagicaVoxel", &["vox"]).set_file_name(name);
+        if let Some(dir) = current.and_then(Path::parent) {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.save_file() else { return Ok(None) };
+        // The dialog asked before replacing a file; through a symbolic link, the file it
+        // points at is the one replaced.
+        let target = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        save_atomic(&target, bytes)?;
+        Ok(Some(Saved { name: file_name(&path), path: Some(path), ..Default::default() }))
+    }
+
     fn export_vox(&mut self, name: &str, bytes: &[u8]) -> Result<Option<String>, String> {
         let Some(path) = rfd::FileDialog::new().add_filter("MagicaVoxel", &["vox"]).set_file_name(name).save_file()
         else {

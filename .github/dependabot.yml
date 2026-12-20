@@ -1,0 +1,35 @@
+version: 2
+
+# One weekly pull request for every version update, across Cargo, npm and
+# GitHub Actions. A major bump that breaks the build is fixed on that same pull
+# request. Security updates are not part of the group: they still open their
+# own pull requests as soon as an alert appears. The Phase 2 spikes in spikes/
+# are throwaway, so they get no updates.
+multi-ecosystem-groups:
+  dependencies:
+    schedule:
+      interval: weekly
+
+# Each entry waits a week before a version update, so a bad release is caught
+# and pulled before it reaches us. Cooldown does not delay security updates.
+updates:
+  - package-ecosystem: cargo
+    directories:
+      - /
+      - /crates/vxr-core/fuzz
+    patterns: ["*"]
+    multi-ecosystem-group: dependencies
+    cooldown:
+      default-days: 7
+  - package-ecosystem: npm
+    directory: /crates/vxr-web
+    patterns: ["*"]
+    multi-ecosystem-group: dependencies
+    cooldown:
+      default-days: 7
+  - package-ecosystem: github-actions
+    directory: /
+    patterns: ["*"]
+    multi-ecosystem-group: dependencies
+    cooldown:
+      default-days: 7
