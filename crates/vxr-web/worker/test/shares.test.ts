@@ -128,21 +128,22 @@ describe('public links', () => {
   });
 
   it('counts snapshots against the account limit, and caps the links', async () => {
-    const w = new World({ account: 1000, file: 900, shares: 2 });
+    // Above the 4 KB a project counts at least, so each file counts its own size.
+    const w = new World({ account: 10_000, file: 9_000, shares: 2 });
     const a = await signedIn(w);
-    expect((await a.put('p1', vox(1, 400), null)).status).toBe(201);
-    // 400-odd bytes in the library: a 600-byte snapshot does not fit.
-    const big = await publish(a, 'p1', vox(1, 600));
+    expect((await a.put('p1', vox(1, 4_400), null)).status).toBe(201);
+    // 4,400-odd bytes in the library: a 6,000-byte snapshot does not fit.
+    const big = await publish(a, 'p1', vox(1, 6_000));
     expect(big.status).toBe(413);
     expect(big.body.error).toBe('quota');
     expect((await publish(a, 's1', vox())).status).toBe(201);
-    expect((await a.me()).usage).toBeGreaterThan(vox(1, 400).length);
+    expect((await a.me()).usage).toBeGreaterThan(vox(1, 4_400).length);
     expect((await publish(a, 's2', vox())).status).toBe(201);
     const third = await publish(a, 's3', vox());
     expect(third.status).toBe(429);
     expect(third.body.error).toBe('too_many_shares');
     // A save that would go over the limit with the snapshots counted is refused too.
-    expect((await a.put('p2', vox(1, 450), null)).status).toBe(413);
+    expect((await a.put('p2', vox(1, 5_400), null)).status).toBe(413);
     expect((await env.PROJECTS.list({ prefix: `${(await a.me()).user.id}/~share/` })).objects).toHaveLength(2);
   });
 

@@ -12,9 +12,10 @@
 //
 // A save from a copy that is no longer the newest (someone saved it elsewhere since) never
 // overwrites: it is kept as a new project, "<name> (conflicted copy)", and answered with 409 and
-// both rows, so both copies stay. Limits are enforced here: 20 MB a file and 100 MB an account,
-// thumbnails and public links' snapshots included, and only .vox files (and PNG thumbnails) are
-// kept.
+// both rows, so both copies stay. Limits are enforced here: 20 MB a file, 100 MB an account
+// (thumbnails and public links' snapshots included, and each project counting as 4 KB at least)
+// and 1,000 projects an account, and only .vox files (and PNG thumbnails) are kept. The two
+// versions before the newest stay in the bucket as a backup (`prune`); nothing serves them.
 import { listShares, unshare } from './shares';
 import { thumbProblem, voxProblem } from './vox';
 
@@ -23,19 +24,30 @@ export interface Limits {
   account: number;
   /** The largest file. */
   file: number;
+  /** The most projects one account keeps. */
+  projects: number;
   /** The most public links one account has. */
   shares: number;
 }
 
-export const LIMITS: Limits = { account: 100 * 1024 * 1024, file: 20 * 1024 * 1024, shares: 50 };
+export const LIMITS: Limits = { account: 100 * 1024 * 1024, file: 20 * 1024 * 1024, projects: 1000, shares: 50 };
 
 /**
- * The bytes an account keeps, as SQL that takes the user id twice: its projects with their
- * thumbnails, and its public links' snapshots with their posters.
+ * The least a project counts toward the account limit, in bytes: its row, its name and its R2
+ * object cost something however small the file, so tiny files cannot fill the database for free.
+ */
+export const MIN_CHARGE = 4096;
+export const charge = (size: number) => Math.max(size, MIN_CHARGE);
+/**
+ * The bytes an account keeps, as SQL that takes the user id twice: `charge` of each project's
+ * file plus its thumbnail, and its public links' snapshots with their posters.
  */
 export const USED =
-  '((select coalesce(sum(size + thumb), 0) from project where user_id = ?)' +
+  `((select coalesce(sum(max(size, ${MIN_CHARGE}) + thumb), 0) from project where user_id = ?)` +
   ' + (select coalesce(sum(size + poster), 0) from share where user_id = ?))';
+
+/** The versions of a project's file kept in the bucket: the newest, and the two before it. */
+export const KEEP_VERSIONS = 3;
 
 export interface Store {
   DB: D1Database;
@@ -267,15 +279,47 @@ async function save(req: Request, env: Store, user: string, id: string, limits: 
          where user_id = ? and id = ? and version = ?
            and ${USED} - ? + ? <= ?`,
         )
-          .bind(name, version, hash, bytes.length, device, now, user, id, base, user, user, current.size, bytes.length, limits.account)
+          .bind(
+            name,
+            version,
+            hash,
+            bytes.length,
+            device,
+            now,
+            user,
+            id,
+            base,
+            user,
+            user,
+            charge(current.size),
+            charge(bytes.length),
+            limits.account,
+          )
           .run()
       : env.DB.prepare(
           `insert into project (user_id, id, name, version, hash, size, device, created_at, updated_at)
          select ?, ?, ?, ?, ?, ?, ?, ?, ?
          where ${USED} + ? <= ?
+           and (select count(*) from project where user_id = ?) < ?
          on conflict do nothing`,
         )
-          .bind(user, id, name, version, hash, bytes.length, device, now, now, user, user, bytes.length, limits.account)
+          .bind(
+            user,
+            id,
+            name,
+            version,
+            hash,
+            bytes.length,
+            device,
+            now,
+            now,
+            user,
+            user,
+            charge(bytes.length),
+            limits.account,
+            user,
+            limits.projects,
+          )
           .run(),
   );
   if (res.meta.changes !== 1) {
@@ -283,9 +327,9 @@ async function save(req: Request, env: Store, user: string, id: string, limits: 
     const now2 = await row(env.DB, user, id);
     const moved = create ? now2 !== null : now2?.version !== base;
     if (moved) return conflict(env, user, id, name, device, bytes, hash, now, now2, limits);
-    return problem(413, 'quota', { limit: limits.account, usage: await usage(env.DB, user) });
+    return full(env, user, limits);
   }
-  if (current) await env.PROJECTS.delete(voxKey(user, id, current.version));
+  if (current) await prune(env, user, id, version);
   const r = await row(env.DB, user, id);
   return saved(r!, current ? 200 : 201);
 }
@@ -301,6 +345,28 @@ async function kept<T>(env: Store, key: string, write: () => Promise<T>): Promis
     await env.PROJECTS.delete(key);
     throw e;
   }
+}
+
+/** Why a save found no room: the account has its most projects, or its bytes are used. */
+async function full(env: Store, user: string, limits: Limits, extra: Record<string, unknown> = {}): Promise<Response> {
+  const n = await env.DB.prepare('select count(*) as n from project where user_id = ?').bind(user).first<{ n: number }>();
+  if ((n?.n ?? 0) >= limits.projects) return problem(413, 'too_many_projects', { limit: limits.projects, ...extra });
+  return problem(413, 'quota', { limit: limits.account, usage: await usage(env.DB, user), ...extra });
+}
+
+/**
+ * Deletes the older versions of a project's file, all but the KEEP_VERSIONS newest: a bad save
+ * from a faulty client then never destroys the only copy the server has. The versions kept are
+ * not served and do not count toward the account limit; deleting the project or the account
+ * takes them too. `newest` is the version just saved, kept whatever the listing says.
+ */
+async function prune(env: Store, user: string, id: string, newest: string): Promise<void> {
+  const listed = await env.PROJECTS.list({ prefix: `${user}/${id}/` });
+  const old = listed.objects
+    .filter((o) => o.key.endsWith('.vox') && o.key !== voxKey(user, id, newest))
+    .toSorted((a, b) => b.uploaded.getTime() - a.uploaded.getTime())
+    .slice(KEEP_VERSIONS - 1);
+  if (old.length) await env.PROJECTS.delete(old.map((o) => o.key));
 }
 
 function saved(r: Row, status: number): Response {
@@ -328,14 +394,31 @@ async function conflict(
     env.DB.prepare(
       `insert into project (user_id, id, name, version, hash, size, device, created_at, updated_at)
        select ?, ?, ?, ?, ?, ?, ?, ?, ?
-       where ${USED} + ? <= ?`,
+       where ${USED} + ? <= ?
+         and (select count(*) from project where user_id = ?) < ?`,
     )
-      .bind(user, copy, conflictName(name), version, hash, bytes.length, device, now, now, user, user, bytes.length, limits.account)
+      .bind(
+        user,
+        copy,
+        conflictName(name),
+        version,
+        hash,
+        bytes.length,
+        device,
+        now,
+        now,
+        user,
+        user,
+        charge(bytes.length),
+        limits.account,
+        user,
+        limits.projects,
+      )
       .run(),
   );
   if (res.meta.changes !== 1) {
     await env.PROJECTS.delete(key);
-    return problem(413, 'quota', { limit: limits.account, usage: await usage(env.DB, user), current: current && show(current) });
+    return full(env, user, limits, { current: current && show(current) });
   }
   const r = await row(env.DB, user, copy);
   return json({ error: 'conflict', id, copy: show(r!), current: current && show(current) }, 409);
