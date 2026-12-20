@@ -133,7 +133,7 @@ fn tools_come_from_the_ops_schemas() {
     for op in vxr_ops::tools() {
         assert!(names.contains(&op.name), "{} is a tool", op.name);
     }
-    for own in ["list_files", "new_scene", "open", "edit_object", "show_world", "save"] {
+    for own in ["list_files", "new_scene", "open", "edit_object", "show_world", "save", "rename_scene"] {
         assert!(names.contains(&own), "{own} is a tool");
     }
     assert!(!names.contains(&"review_status"), "review_status is live mode only");
@@ -344,6 +344,41 @@ fn a_save_to_another_path_refuses_a_copy_changed_since_this_session_wrote_it() {
     assert_eq!(std::fs::read(&copy).unwrap(), theirs, "refused: the copy is the user's");
     c.ok("save", json!({"path": "copy.vox", "overwrite": true}));
     assert_eq!(std::fs::read(dir.0.join("copy.vox.bak")).unwrap(), theirs);
+}
+
+/// Catches: a rename that replaced another file of the new name, lost the changed-on-disk
+/// check by leaving it on the old path, or moved a file out of the root.
+#[test]
+fn rename_scene_moves_the_file_in_its_folder_and_never_replaces_another() {
+    let dir = Dir::new("rename-scene");
+    std::fs::create_dir_all(dir.0.join("sub")).unwrap();
+    std::fs::write(dir.0.join("sub/world.vox"), fixture()).unwrap();
+    std::fs::write(dir.0.join("sub/taken.vox"), fixture()).unwrap();
+    let mut c = Client::new(&dir.0);
+    c.ok("open", json!({"path": "sub/world.vox"}));
+
+    let t = c.ok("rename_scene", json!({"name": "castle"}));
+    assert!(t.contains("sub/castle.vox"), "{t}");
+    assert!(!dir.0.join("sub/world.vox").exists() && dir.0.join("sub/castle.vox").exists());
+
+    for (bad, why) in [("taken", "already"), ("../up", "name"), ("", "name"), (".hidden", "dot")] {
+        let e = c.err("rename_scene", json!({"name": bad}));
+        assert!(e.contains(why), "{bad}: {e}");
+    }
+    assert_eq!(std::fs::read(dir.0.join("sub/taken.vox")).unwrap(), fixture(), "never replaced");
+
+    // The changed-on-disk check follows the file to its new name.
+    let mut theirs = vxr_core::Scene::from_vox(&fixture()).unwrap();
+    theirs.set_color(9, [1, 2, 3, 255]);
+    std::fs::write(dir.0.join("sub/castle.vox"), theirs.to_vox().unwrap()).unwrap();
+    assert!(c.err("save", json!({})).contains("changed on disk"));
+
+    // A scene never saved takes the name for its first save.
+    c.ok("new_scene", json!({"path": "fresh.vox", "size": [4, 4, 4]}));
+    assert!(c.err("rename_scene", json!({"name": "sub/taken"})).contains("name"));
+    c.ok("rename_scene", json!({"name": "first.vox"}));
+    c.ok("save", json!({}));
+    assert!(dir.0.join("first.vox").exists() && !dir.0.join("fresh.vox").exists());
 }
 
 /// The chunks of a file by position, as `(id, bytes)`.
