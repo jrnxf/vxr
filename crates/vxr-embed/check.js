@@ -8,6 +8,11 @@ async (stage) => {
   };
   const out = [];
   const step = (what, ok, extra = '') => out.push(`${ok ? 'ok' : 'FAIL'} embed ${what}${ok ? '' : ': ' + extra}`);
+  // Where the browser cannot show a WebGPU canvas (headless Chrome on a CI runner with a software
+  // GPU: the device works and the viewer runs, but the canvas reads back empty), the steps that
+  // read pixels print "skip" and everything else still runs. crates/vxr-embed/check sets it.
+  const pixels = !window.__vxrNoPixels;
+  const seen = (what, ok, extra = '') => (pixels ? step(what, ok, extra) : out.push(`skip embed ${what} (no pixels to read here)`));
   const $ = (id) => document.getElementById(id);
   const live = (el) => el.dataset.live !== undefined;
   // The picture an element draws now, as RGBA bytes.
@@ -42,7 +47,7 @@ async (stage) => {
   if (stage === 'first') {
     step('a brick scene file goes live on screen', await until(() => live(a) || a.t.error), a.t.error);
     const s = scene(grab(a));
-    step('the first frame shows lit voxels', s.share > 0.03 && s.colours >= 4, JSON.stringify(s));
+    seen('the first frame shows lit voxels', s.share > 0.03 && s.colours >= 4, JSON.stringify(s));
     step('the picture is the element at up to 2x', a.canvas.width === Math.round(a.getBoundingClientRect().width * Math.min(devicePixelRatio, 2)), String(a.canvas.width));
     await sleep(400);
     step('the poster fades out under the live scene', getComputedStyle(a.querySelector('img')).opacity === '0');
@@ -57,7 +62,7 @@ async (stage) => {
     const pinch = new WheelEvent('wheel', { deltaY: -50, ctrlKey: true, bubbles: true, cancelable: true, composed: true });
     a.canvas.dispatchEvent(pinch);
     const near = grab(a);
-    step('a trackpad pinch zooms the scene and not the page', pinch.defaultPrevented && Math.abs(a.zoom - Math.exp(-0.5)) < 1e-6 && differ(far, near) > 500,
+    step('a trackpad pinch zooms the scene and not the page', pinch.defaultPrevented && Math.abs(a.zoom - Math.exp(-0.5)) < 1e-6 && (!pixels || differ(far, near) > 500),
       `${pinch.defaultPrevented} ${a.zoom} ${differ(far, near)}`);
     const pr = a.getBoundingClientRect();
     const finger = (type, id, x) => a.canvas.dispatchEvent(new PointerEvent(type, {
@@ -78,7 +83,7 @@ async (stage) => {
     }));
     ptr('pointerdown', 100); ptr('pointermove', 200); ptr('pointerup', 200);
     const turned = grab(a);
-    step('a drag turns the scene', Math.abs(a.yaw - (yaw - 0.8)) < 1e-6 && differ(before, turned) > 500, `${a.yaw} ${differ(before, turned)}`);
+    step('a drag turns the scene', Math.abs(a.yaw - (yaw - 0.8)) < 1e-6 && (!pixels || differ(before, turned) > 500), `${a.yaw} ${differ(before, turned)}`);
     const key = new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true });
     a.dispatchEvent(key);
     step('the arrow keys turn it and it takes the focus', key.defaultPrevented && Math.abs(a.yaw - (yaw - 0.95)) < 1e-6 && a.tabIndex === 0, String(a.yaw));
@@ -117,7 +122,7 @@ async (stage) => {
     let g = along();
     const panned = grab(a);
     step('two fingers moving together pan the view without turning or zooming', same(0.7, 0.5) && a.zoom === 1 && g.right < -0.5 && Math.abs(g.up) < 1e-4
-      && differ(home, panned) > 500, `${view()} ${differ(home, panned)}`);
+      && (!pixels || differ(home, panned) > 500), `${view()} ${differ(home, panned)}`);
 
     a.reset();
     finger('pointerdown', 1, 200); finger('pointerdown', 2, 300);
@@ -159,11 +164,11 @@ async (stage) => {
     ev('pointerdown', { id: 5, x: 200, y: 150, button: 1 }); ev('pointermove', { id: 5, x: 200 - 40000, y: 150 + 40000, button: 1 }); ev('pointerup', { id: 5, x: -39800, y: 40150, button: 1 });
     const edge = scene(grab(a));
     step('a pan stops at the edge of the scene, which stays in view', a.look.every((v, i) => Math.abs(v) <= f[i] + 1e-4) && a.look.some((v, i) => Math.abs(Math.abs(v) - f[i]) < 1e-4)
-      && edge.share > 0.01, `${view()} ${JSON.stringify([...f])} ${JSON.stringify(edge)}`);
+      && (!pixels || edge.share > 0.01), `${view()} ${JSON.stringify([...f])} ${JSON.stringify(edge)}`);
 
     a.zoomBy(0.6);
     a.canvas.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
-    step('a double-click puts the first view back', isHome() && differ(home, grab(a)) === 0, view());
+    step('a double-click puts the first view back', isHome() && (!pixels || differ(home, grab(a)) === 0), view());
 
     a.pan(-30, 20); a.turn(0.3, 0.1); a.zoomBy(1.5);
     finger('pointerdown', 1, 300); finger('pointerup', 1, 300);
@@ -197,7 +202,7 @@ async (stage) => {
     b.removeAttribute('autorotate');
     [b.yaw, b.pitch, b.zoom, b.look] = [a.yaw, a.pitch, a.zoom, [...a.look]];
     const d = differ(grab(a), grab(b));
-    step('the .vox file and its brick scene file draw the same picture', d === 0, String(d));
+    seen('the .vox file and its brick scene file draw the same picture', d === 0, String(d));
   }
 
   if (stage === 'fail') {
@@ -224,6 +229,29 @@ async (stage) => {
       && plain.shadowRoot.querySelector('p').textContent === 'This browser has no WebGPU, so the scene shows as a picture.'
       && plain.shadowRoot.querySelector('img').complete);
     plain.scrollIntoView({ block: 'center' });
+  }
+  if (stage === 'wide') {
+    // One element far wider than a GPU texture may be (5000 px at 2x is 10,000 pixels; the
+    // limit is 8192). It must still draw, in fewer pixels, and it must never take the other
+    // scenes on the page down with it.
+    scrollTo(0, 0);
+    await sleep(200);
+    const wide = document.createElement('voxel-scene');
+    wide.id = 'wide';
+    wide.setAttribute('src', 'world.vxrb');
+    wide.style.cssText = 'width:5000px;max-width:none;aspect-ratio:10/1';
+    a.before(wide);
+    step('a scene wider than a GPU texture still goes live', await until(() => live(wide) || wide.t.error), wide.t.error);
+    await sleep(300);
+    const side = Math.max(wide.canvas.width, wide.canvas.height);
+    step('its picture is drawn in fewer pixels, within the GPU limit', side <= 8192 && side >= 4096 && !wide.t.error, `${wide.canvas.width}x${wide.canvas.height} ${wide.t.error}`);
+    const s = wide.viewer ? scene(grab(wide)) : { share: 0, colours: 0 };
+    seen('and shows lit voxels', s.share > 0.005 && s.colours >= 4, JSON.stringify(s));
+    a.scrollIntoView();
+    a.kick();
+    await sleep(300);
+    step('the other scenes on the page still draw', !!a.viewer && a.draw() === true && live(a) && !a.t.error, `${a.t.error}`);
+    wide.remove();
   }
   return out.join('\n');
 }

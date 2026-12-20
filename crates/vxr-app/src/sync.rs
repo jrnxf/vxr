@@ -793,6 +793,11 @@ impl Library {
                                     used.unwrap_or_else(|| size(limit))
                                 )
                             }
+                            Some(("too_many_projects", limit, _)) => {
+                                format!(
+                                    "the library holds its most scenes ({limit}). Delete scenes from it to make room."
+                                )
+                            }
                             _ => "the library did not take it as a .vox file".into(),
                         };
                         events.push(Event::Toast(format!("Kept {name} on this device: {why}")));
@@ -1094,6 +1099,7 @@ fn auth_reason(reply: &Reply) -> String {
     match auth_code(reply).as_deref() {
         Some("challenge") => "The check did not pass. Try again.",
         Some("too_many_links") => "Too many sign-in emails asked for. Try again in an hour.",
+        Some("mail_cap") => "Sign-in emails are paused for today. Try again tomorrow.",
         Some("email_off" | "sign_up_off" | "sign_in_off") => "Sign-in is off here.",
         Some("bad_email" | "INVALID_EMAIL") => "That email address does not look right.",
         Some("INVALID_OTP") => "That code doesn't match. Check the newest email.",
@@ -1764,6 +1770,7 @@ mod tests {
         assert!(words(failed(400, r#"{"code":"OTP_EXPIRED"}"#)).contains("expired"));
         assert!(words(failed(403, r#"{"code":"TOO_MANY_ATTEMPTS"}"#)).contains("tried too often"));
         assert!(words(failed(429, r#"{"error":"too_many_links"}"#)).contains("in an hour"));
+        assert!(words(failed(503, r#"{"error":"mail_cap"}"#)).contains("paused for today"));
         assert!(words(failed(429, "")).contains("Wait a minute"));
         assert!(words(failed(0, "")).contains("connection"));
         assert!(words(failed(503, r#"{"error":"email_off"}"#)).contains("off here"));
@@ -2090,6 +2097,25 @@ mod tests {
         lib.serve(&mut s, &mut p);
         assert!(p.get("gone").is_none(), "a row with nothing here goes");
         assert!(p.get(&id).is_some_and(|r| r.cloud.is_none() && r.has_file()), "a project with a copy here stays");
+    }
+
+    /// A project id from the server becomes a file name in the store, so a list row with an
+    /// id the Worker would never make (a path, an empty or an overlong one) is not listed.
+    #[test]
+    fn a_library_row_with_an_id_that_is_not_an_id_is_not_listed() {
+        let (_, mut p, mut s) = device();
+        let mut lib = FakeLibrary::signed_in("u1");
+        let long = "x".repeat(65);
+        for bad in ["../../outside", "a/b", "dot.vox", "", long.as_str()] {
+            lib.put(Some(bad), "bad", vox(1));
+        }
+        lib.put(Some("c-ok_1"), "castle", vox(2));
+        s.check();
+        lib.serve(&mut s, &mut p);
+        assert!(p.get("c-ok_1").is_some(), "a real id is listed");
+        let listed: Vec<_> = p.list().iter().map(|r| r.name.clone()).collect();
+        assert_eq!(listed, ["castle"], "only the row with a real id is here");
+        assert!(crate::projects::valid_id(&"x".repeat(64)) && !crate::projects::valid_id(&long));
     }
 
     #[test]
