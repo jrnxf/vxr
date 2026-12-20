@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
+
 import { type Client, png, vox, World } from './helpers';
 
 // A new account each time, from its own IP so the sign-in email limits never apply.
@@ -41,7 +42,11 @@ describe('public links', () => {
   it('needs a session to publish, and a same-site Origin', async () => {
     expect((await publish(visitor(), 'p1', vox())).status).toBe(401);
     const a = await signedIn();
-    const res = await a.json('/api/shares/p1', { method: 'PUT', headers: { origin: 'https://evil.example', 'x-vxr-poster': '0' }, body: vox() });
+    const res = await a.json('/api/shares/p1', {
+      method: 'PUT',
+      headers: { origin: 'https://evil.example', 'x-vxr-poster': '0' },
+      body: vox(),
+    });
     expect(res.status).toBe(403);
   });
 
@@ -51,7 +56,13 @@ describe('public links', () => {
     const made = await publish(a, 'p1', first, { poster: png(), name: 'My <Island>' });
     expect(made.status).toBe(201);
     const share = made.body.share;
-    expect(share).toMatchObject({ project: 'p1', name: 'My <Island>', copy: true, size: first.length, url: `https://vxr.test/s/${share.id}` });
+    expect(share).toMatchObject({
+      project: 'p1',
+      name: 'My <Island>',
+      copy: true,
+      size: first.length,
+      url: `https://vxr.test/s/${share.id}`,
+    });
     expect(share.id).toMatch(/^[A-Za-z0-9]{10}$/);
 
     const v = visitor();

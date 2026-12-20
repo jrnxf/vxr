@@ -83,8 +83,8 @@ function show(r: Row): Project {
   };
 }
 
-export function json(body: unknown, status = 200, headers: HeadersInit = {}): Response {
-  return new Response(JSON.stringify(body), {
+export function json(value: unknown, status = 200, headers: HeadersInit = {}): Response {
+  return new Response(JSON.stringify(value), {
     status,
     headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers },
   });
@@ -96,7 +96,9 @@ export function problem(status: number, error: string, extra: Record<string, unk
 
 export function newVersion(): string {
   const b = crypto.getRandomValues(new Uint8Array(9));
-  return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_');
+  return btoa(String.fromCharCode(...b))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
 }
 
 async function sha256(bytes: Uint8Array): Promise<string> {
@@ -109,10 +111,7 @@ const thumbKey = (user: string, id: string) => `${user}/${id}/thumb.png`;
 
 /** The bytes the account keeps, files and thumbnails. */
 export async function usage(db: D1Database, user: string): Promise<number> {
-  const r = await db
-    .prepare(`select ${USED} as used`)
-    .bind(user, user)
-    .first<{ used: number }>();
+  const r = await db.prepare(`select ${USED} as used`).bind(user, user).first<{ used: number }>();
   return r?.used ?? 0;
 }
 
@@ -162,7 +161,14 @@ function givenName(req: Request): string {
   } catch {
     // Not percent-encoded: take it as it is.
   }
-  return raw.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, NAME_CHARS);
+  return (
+    raw
+      // Control characters are what this takes out of a name.
+      // oxlint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u001f\u007f]/g, '')
+      .trim()
+      .slice(0, NAME_CHARS)
+  );
 }
 
 export function nameOf(req: Request): string {
@@ -185,10 +191,13 @@ export async function projects(req: Request, env: Store, user: string, path: str
   if (rest.length) return problem(404, 'not_found');
   if (id === undefined) {
     if (req.method !== 'GET') return problem(405, 'method');
-    const { results } = await env.DB.prepare('select * from project where user_id = ? order by updated_at desc')
-      .bind(user)
-      .all<Row>();
-    return json({ projects: results.map(show), shares: await listShares(env.DB, user, new URL(req.url).origin), usage: await usage(env.DB, user), limits });
+    const { results } = await env.DB.prepare('select * from project where user_id = ? order by updated_at desc').bind(user).all<Row>();
+    return json({
+      projects: results.map(show),
+      shares: await listShares(env.DB, user, new URL(req.url).origin),
+      usage: await usage(env.DB, user),
+      limits,
+    });
   }
   if (!ID.test(id)) return problem(400, 'bad_id');
   if (part === 'thumb') return thumb(req, env, user, id, limits);
@@ -253,21 +262,21 @@ async function save(req: Request, env: Store, user: string, id: string, limits: 
   // first so a row never points at a missing object.
   const res = await kept(env, key, () =>
     current
-    ? env.DB.prepare(
-        `update project set name = ?, version = ?, hash = ?, size = ?, device = ?, updated_at = ?
+      ? env.DB.prepare(
+          `update project set name = ?, version = ?, hash = ?, size = ?, device = ?, updated_at = ?
          where user_id = ? and id = ? and version = ?
            and ${USED} - ? + ? <= ?`,
-      )
-        .bind(name, version, hash, bytes.length, device, now, user, id, base, user, user, current.size, bytes.length, limits.account)
-        .run()
-    : env.DB.prepare(
-        `insert into project (user_id, id, name, version, hash, size, device, created_at, updated_at)
+        )
+          .bind(name, version, hash, bytes.length, device, now, user, id, base, user, user, current.size, bytes.length, limits.account)
+          .run()
+      : env.DB.prepare(
+          `insert into project (user_id, id, name, version, hash, size, device, created_at, updated_at)
          select ?, ?, ?, ?, ?, ?, ?, ?, ?
          where ${USED} + ? <= ?
          on conflict do nothing`,
-      )
-        .bind(user, id, name, version, hash, bytes.length, device, now, now, user, user, bytes.length, limits.account)
-        .run(),
+        )
+          .bind(user, id, name, version, hash, bytes.length, device, now, now, user, user, bytes.length, limits.account)
+          .run(),
   );
   if (res.meta.changes !== 1) {
     await env.PROJECTS.delete(key);
