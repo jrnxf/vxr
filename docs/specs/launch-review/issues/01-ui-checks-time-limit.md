@@ -6,6 +6,6 @@
 
 **Status:** ready-for-agent
 
-- [ ] The job limit is 90 minutes, or the job is split so each part ends well under its limit.
-- [ ] The pull request states the job's time on main before and after, from the run history.
+- [x] The job limit is 90 minutes, or the job is split so each part ends well under its limit.
+- [x] The pull request states the job's time on main before and after, from the run history.
 - [ ] After it merges, main is merged into #92, #94 and #97, and their UI checks pass or fail on their own.
