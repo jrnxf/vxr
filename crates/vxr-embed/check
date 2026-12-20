@@ -7,7 +7,8 @@
 # middle-drag and Space and drag pan it inside the scene's box, a double-click, a double-tap and
 # `.` put the first view back, Space does not scroll the page, the `.vox`
 # fallback draws the same picture as its brick scene file, and a damaged or missing file or a
-# browser without WebGPU keeps the poster with a note. Screenshots go into the git-ignored
+# browser without WebGPU keeps the poster with a note, and an element wider than a GPU texture
+# draws in fewer pixels and leaves the other scenes on the page live. Screenshots go into the git-ignored
 # crates/vxr-embed/shots/. Prints ok or FAIL per step and exits 1 on any failure. Run
 # crates/vxr-embed/build first.
 set -euo pipefail
@@ -64,7 +65,8 @@ shot pan
 results+=$'\n'"$(stage vox)"
 results+=$'\n'"$(stage fail)"
 shot poster
+results+=$'\n'"$(stage wide)"
 
 echo "$results"
 # Every step ran: passed, or skipped where there are no pixels to read.
-[ -n "$results" ] && ! grep -q '^FAIL' <<<"$results" && [ "$(grep -cE '^(ok|skip)' <<<"$results")" -eq 31 ]
+[ -n "$results" ] && ! grep -q '^FAIL' <<<"$results" && [ "$(grep -cE '^(ok|skip)' <<<"$results")" -eq 35 ]
