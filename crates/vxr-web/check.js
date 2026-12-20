@@ -2298,8 +2298,70 @@ async () => {
       await dismiss();
       await fromList(1);
       step('the list opens it again through its handle', st().name === 'handle.vox' && asked === 2 && same(bytes(), await onDisk()));
+
+      // Save as… (Cmd-Shift-S) always asks where, and the scene is then the new file, a project
+      // of its own; the old file keeps what it last saved.
+      const typed = async (text) => { for (const ch of text) await key(ch); await key('Enter'); };
+      const fileMenuRow = async (row) => { await clickAt('scene-select'); await frames(14); await clickAt(row); await frames(4); };
+      const fhAs = await dir.getFileHandle('handle-as.vox', { create: true });
+      let suggested = null;
+      window.showSaveFilePicker = async (o) => { asked++; suggested = o?.suggestedName; return fhAs; };
+      const [oldId, listed] = [here().id, st().projects.length];
+      const oldBytes = await onDisk();
+      await click(mx, my);
+      step('Cmd-Shift-S is kept from the browser', await key('s', { metaKey: true, shiftKey: true }));
+      await until(() => st().name === 'handle-as.vox');
+      const onDiskAs = async () => new Uint8Array(await (await fhAs.getFile()).arrayBuffer());
+      s = st();
+      step('Save as… asks where, and the scene is the new file as a project of its own',
+        s.name === 'handle-as.vox' && asked === 3 && suggested === 'handle.vox' && here().id !== oldId && here().handle
+          && s.projects.length === listed + 1 && !s.unsaved && same(await onDiskAs(), bytes()) && same(await onDisk(), oldBytes),
+        JSON.stringify([s.name, asked, suggested, here(), s.projects.length, listed]));
+
+      // Rename… renames the file behind the handle in its folder (FileSystemHandle.move).
+      await fileMenuRow('file-rename');
+      const field = !!at('scene-rename');
+      await typed('moved');
+      await until(() => st().name === 'moved.vox');
+      s = st();
+      const names = [];
+      for await (const n of dir.keys()) names.push(n);
+      const movedBytes = new Uint8Array(await (await (await dir.getFileHandle('moved.vox')).getFile()).arrayBuffer());
+      step('Rename… opens a field on the name and Enter renames the file through its handle',
+        field && s.name === 'moved.vox' && here().name === 'moved.vox' && names.includes('moved.vox')
+          && !names.includes('handle-as.vox') && same(movedBytes, bytes()) && s.toast === 'Renamed to moved.vox',
+        JSON.stringify([field, s.name, here(), names, s.toast]));
+      await fileMenuRow('file-rename');
+      await key('x');
+      await key('Escape');
+      step('Escape cancels the rename', st().name === 'moved.vox' && !at('scene-rename'), st().name);
+      await fileMenuRow('file-rename');
+      await typed('a:b');
+      step('an invalid name says why and renames nothing', st().name === 'moved.vox' && /^Could not rename: .*":"/.test(st().toast || ''), st().toast);
+
+      // With no save picker (Safari, Firefox) Save as… asks for the name in the top bar, then
+      // downloads the file under it and keeps its copy; Rename renames that project's record.
       window.showOpenFilePicker = window.showSaveFilePicker = undefined;
+      dl = null;
+      await key('s', { metaKey: true, shiftKey: true });
+      await frames(4);
+      const asksName = !!at('scene-rename');
+      await typed('copy');
+      await until(() => st().name === 'copy.vox');
+      s = st();
+      step('with no save picker Save as… asks the name, downloads it and keeps its copy',
+        asksName && dl === 'copy.vox' && s.name === 'copy.vox' && !here().handle && here().copy > 0 && !s.unsaved,
+        JSON.stringify([asksName, dl, s.name, here()]));
+      dl = null;
+      await fileMenuRow('file-rename');
+      await typed('kept');
+      await until(() => st().name === 'kept.vox');
+      step('Rename… renames a kept copy in the list, with no download', st().name === 'kept.vox' && here().name === 'kept.vox' && dl === null && st().toast === 'Renamed to kept.vox', JSON.stringify([st().name, here(), dl, st().toast]));
+      await fileMenuRow('file-rename');
+      await typed('moved');
+      step('a name another project has says so and renames nothing', st().name === 'kept.vox' && (st().toast || '').includes('another scene is named moved'), st().toast);
       await dir.removeEntry('handle.vox');
+      await dir.removeEntry('moved.vox');
 
       await clickAt('library');
       await frames(14);
@@ -2308,7 +2370,7 @@ async () => {
       step('Clear asks again before it clears', s.projectsMenu && s.projects.length > 1, `${s.projects.length}`);
       await clickAt('projects-clear');
       s = st();
-      step('the second Clear forgets every other project with its draft, thumbnail and file', s.projects.length === 1 && s.projects[0].name === 'handle.vox' && s.projects[0].thumb > 0 && s.storage[0] === s.projects[0].thumb + s.projects[0].copy, JSON.stringify([s.projects, s.storage]));
+      step('the second Clear forgets every other project with its draft, thumbnail and file', s.projects.length === 1 && s.projects[0].name === 'kept.vox' && s.projects[0].thumb > 0 && s.storage[0] === s.projects[0].thumb + s.projects[0].copy, JSON.stringify([s.projects, s.storage]));
       await key('Escape');
 
       // Two different files with one name are two projects; the same file again finds its own.

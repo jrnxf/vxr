@@ -328,6 +328,7 @@ fn run_steps(dir: &Path, scene: Option<&Path>) -> Result<(), String> {
     camera(dir, source)?;
     world(dir)?;
     new_scene_save(dir)?;
+    save_as_rename(dir)?;
     host_actions()?;
     embed_export(dir)?;
     new_scene_command(dir)?;
@@ -887,6 +888,157 @@ fn new_scene_save(dir: &Path) -> Result<(), String> {
     )
 }
 
+/// Save As and Rename from the file menu, Cmd-Shift-S and Cmd-K, run by [`run_action`] on real
+/// files in a temp folder: Save As moves the scene to the new file and project, Rename opens
+/// the field on the name (Enter keeps, Escape cancels) and moves the file in its folder, never
+/// over another, and an agent's rename_scene runs the same rename.
+fn save_as_rename(dir: &Path) -> Result<(), String> {
+    use egui::{Key, Modifiers};
+    let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+    let tmp = std::env::temp_dir().join(format!("vxr-shot-rename-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let tmp = std::fs::canonicalize(&tmp).map_err(|e| e.to_string())?;
+    let mut s = Shot::new(house(), "house.vox", 2.0)?;
+    s.frames(2);
+
+    s.ui_click("scene-select")?;
+    s.frames(12);
+    let rows = ["file-save", "file-save-as", "file-copy", "file-rename"];
+    let ys: Vec<f32> = rows.iter().filter_map(|r| s.ed.ui.hits.get(*r).map(|h| h.center().y)).collect();
+    check(
+        ys.len() == rows.len() && ys.windows(2).all(|w| w[0] < w[1]),
+        format!("the file menu lists Save, Save as…, Save a copy… and Rename… in that order ({ys:?})"),
+    )?;
+    s.save_png(&dir.join("app-2x-file-menu.png"))?;
+    s.ui_click("file-save-as")?;
+    check(s.host.contains(&Action::SaveAs) && !s.ed.ui.file_menu, "its Save as… row asks the host".into())?;
+    s.host.clear();
+    s.open_file_row("file-copy")?;
+    check(s.host == [Action::DownloadVox], format!("its Save a copy… row is the copy, as before ({:?})", s.host))?;
+    s.host.clear();
+    s.frames_with(2, vec![key(Key::S, Modifiers::COMMAND | Modifiers::SHIFT)]);
+    check(s.host == [Action::SaveAs], format!("Cmd-Shift-S is Save as… ({:?})", s.host))?;
+    s.host.clear();
+
+    let mut p = Fake { dir: Some(tmp.clone()), ..Default::default() };
+    let before = s.ed.projects.current.clone();
+    run_action(&mut s.ed, &mut p, Action::SaveAs);
+    s.frames(2);
+    let file = tmp.join("house.vox");
+    check(
+        p.calls == ["save_vox_as house.vox"]
+            && s.ed.path.as_deref() == Some(file.as_path())
+            && file.exists()
+            && s.ed.projects.current.is_some()
+            && s.ed.projects.current != before
+            && s.ed.ui.scene_name == "house.vox"
+            && !s.ed.is_unsaved(),
+        format!("Save as… writes the new file and the scene is that file now ({:?})", p.calls),
+    )?;
+
+    s.open_file_row("file-rename")?;
+    s.frames(2);
+    check(
+        s.ed.ui.scene_renaming() == Some(false) && s.ed.ui.hits.contains_key("scene-rename"),
+        "its Rename… row opens a field on the scene's name".into(),
+    )?;
+    s.frames_with(1, vec![egui::Event::Text("castle".into())]);
+    s.frames(2);
+    s.save_png(&dir.join("app-2x-rename.png"))?;
+    s.frames_with(2, vec![key(Key::Escape, Modifiers::NONE)]);
+    check(
+        s.ed.ui.scene_renaming().is_none() && s.host.is_empty() && s.ed.ui.scene_name == "house.vox",
+        "Escape cancels it and keeps the name".into(),
+    )?;
+
+    s.frames_with(2, vec![key(Key::K, Modifiers::COMMAND)]);
+    s.frames_with(1, vec![egui::Event::Text("rename scene".into())]);
+    s.frames_with(2, vec![key(Key::Enter, Modifiers::NONE)]);
+    s.frames(2);
+    check(s.ed.ui.scene_renaming() == Some(false), "Cmd-K Rename scene opens it too".into())?;
+    s.frames_with(1, vec![egui::Event::Text("castle".into())]);
+    s.frames_with(2, vec![key(Key::Enter, Modifiers::NONE)]);
+    check(
+        s.host == [Action::RenameScene] && s.ed.ui.scene_rename_to.as_deref() == Some("castle"),
+        format!("Enter keeps the typed name ({:?})", s.ed.ui.scene_rename_to),
+    )?;
+    s.host.clear();
+    run_action(&mut s.ed, &mut p, Action::RenameScene);
+    s.frames(2);
+    let castle = tmp.join("castle.vox");
+    let id = s.ed.projects.current.clone().unwrap_or_default();
+    check(
+        castle.exists()
+            && !file.exists()
+            && s.ed.path.as_deref() == Some(castle.as_path())
+            && s.ed.ui.scene_name == "castle.vox"
+            && s.ed
+                .projects
+                .get(&id)
+                .is_some_and(|p| p.name == "castle.vox" && p.path.as_deref() == Some(castle.as_path()))
+            && s.ed.ui.toast_text() == Some("Renamed to castle.vox"),
+        format!("the file, the project and the title take the name ({:?})", s.ed.ui.toast_text()),
+    )?;
+
+    std::fs::write(tmp.join("taken.vox"), b"theirs").map_err(|e| e.to_string())?;
+    for (typed, why) in [("taken", "taken.vox already exists"), ("a/b", "/")] {
+        s.ed.ui.scene_rename_to = Some(typed.into());
+        run_action(&mut s.ed, &mut p, Action::RenameScene);
+        s.frames(2);
+        let toast = s.ed.ui.toast_text().unwrap_or_default().to_string();
+        check(
+            toast.starts_with("Could not rename")
+                && toast.contains(why)
+                && castle.exists()
+                && s.ed.ui.scene_name == "castle.vox",
+            format!("renaming to {typed:?} says why and changes nothing ({toast})"),
+        )?;
+    }
+    check(
+        std::fs::read(tmp.join("taken.vox")).ok().as_deref() == Some(b"theirs".as_slice()),
+        "the file already there is never replaced".into(),
+    )?;
+
+    // An agent's rename_scene runs the same rename and answers once it is done.
+    let asked = s.ed.agent_call(1, "agent", "rename_scene", &serde_json::json!({"name": "tower"})).is_none();
+    s.frames(2);
+    let to_host = s.host == [Action::RenameScene];
+    s.host.clear();
+    run_action(&mut s.ed, &mut p, Action::RenameScene);
+    let reply = s.ed.agent_call(1, "agent", "rename_scene", &serde_json::json!({"name": "tower"}));
+    check(
+        asked
+            && to_host
+            && tmp.join("tower.vox").exists()
+            && matches!(&reply, Some(Ok(r)) if r.text.contains("tower.vox")),
+        format!("an agent's rename_scene renames the file as Rename does ({reply:?})"),
+    )?;
+    let bad = s.ed.agent_call(1, "agent", "rename_scene", &serde_json::json!({"name": "../up"}));
+    check(matches!(bad, Some(Err(_))) && s.host.is_empty(), format!("an invalid name is refused at once ({bad:?})"))?;
+
+    // No save picker (Safari, Firefox): Save as… asks for the name in the top bar.
+    let mut p = Fake { asks_name: true, ..Default::default() };
+    run_action(&mut s.ed, &mut p, Action::SaveAs);
+    s.frames(2);
+    check(
+        s.ed.ui.scene_renaming() == Some(true) && p.calls.is_empty(),
+        "with no save picker, Save as… opens the name field".into(),
+    )?;
+    s.frames_with(1, vec![egui::Event::Text("copy two".into())]);
+    s.frames_with(2, vec![key(Key::Enter, Modifiers::NONE)]);
+    let named = s.host == [Action::SaveAsNamed];
+    s.host.clear();
+    run_action(&mut s.ed, &mut p, Action::SaveAsNamed);
+    s.frames(2);
+    check(
+        named && p.calls == ["save_vox_as copy two.vox"] && s.ed.ui.scene_name == "copy two.vox",
+        format!("Enter saves it under the typed name ({:?})", p.calls),
+    )?;
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
 /// What a platform records of the file actions [`run_action`] ran for the UI.
 #[derive(Default)]
 struct Fake {
@@ -913,6 +1065,10 @@ struct Fake {
     palette: Option<(String, Vec<u8>)>,
     /// The image the next Import image picks; None is a cancelled dialog.
     image: Option<(String, Vec<u8>)>,
+    /// A real folder Save As writes into, so a rename after it moves a real file.
+    dir: Option<PathBuf>,
+    /// No save picker, as in Safari and Firefox: Save As asks for the name in the top bar.
+    asks_name: bool,
 }
 
 impl Platform for Fake {
@@ -936,6 +1092,33 @@ impl Platform for Fake {
         }
         let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         Ok(Some(Saved { name, path: Some(path), ..Default::default() }))
+    }
+    /// Save As writes the suggested name beside the scene's file (or in the current folder),
+    /// in the temp folder [`Fake::dir`] when the check gave one, as the window's dialog would.
+    fn save_vox_as(
+        &mut self,
+        current: Option<&Path>,
+        _: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<Option<Saved>, String> {
+        self.calls.push(format!("save_vox_as {name}"));
+        if self.cancel {
+            return Ok(None);
+        }
+        self.vox = bytes.to_vec();
+        let dir = current.and_then(Path::parent).map(Path::to_path_buf).or_else(|| self.dir.clone());
+        let path = dir.map_or_else(|| PathBuf::from(name), |d| d.join(name));
+        if self.dir.is_some() {
+            std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        }
+        if let Some(disk) = &self.disk {
+            disk.touch(&path);
+        }
+        Ok(Some(Saved { name: name.to_string(), path: Some(path), ..Default::default() }))
+    }
+    fn asks_name(&self) -> bool {
+        self.asks_name
     }
     /// Opens what was saved last, as the project's file.
     fn open_project(&mut self, project: &Project) -> Result<Option<Opened>, String> {
@@ -1777,6 +1960,7 @@ fn library(dir: &Path) -> Result<(), String> {
         Ok(())
     };
     let row = |s: &Shot, k: usize| s.ed.ui.projects.get(k).map(|r| r.when.clone()).unwrap_or_default();
+    let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
 
     let mut a = Shot::new(Scene::new(NEW_SIZE), "Untitled", 2.0)?;
     device(&mut a, 1.8e9);
@@ -2102,6 +2286,16 @@ fn library(dir: &Path) -> Result<(), String> {
         format!("Sign out signs out and closes the popover ({:?})", a.ed.ui.toast_text()),
     )?;
 
+    // Signed out, Publish asks to sign in first.
+    a.open_file_row("file-publish")?;
+    serve(&mut a, &mut pa);
+    check(
+        a.ed.ui.sign_in.open && !a.ed.ui.publish_open,
+        format!("signed out, Publish opens the account popover instead ({:?})", a.ed.ui.toast_text()),
+    )?;
+    a.ui_click("account")?;
+    a.frames(30);
+
     // A link clicked in another tab: the page asks again, and the popover shows the check.
     a.ui_click("account")?;
     a.type_into("account-email", "ada@example.com")?;
@@ -2117,6 +2311,107 @@ fn library(dir: &Path) -> Result<(), String> {
         shown == Some("done") && !a.ed.ui.sign_in.open && a.ed.ui.toast_text() == Some("Signed in as ada@example.com"),
         format!("a link clicked in another tab signs this one in, with the check ({shown:?})"),
     )?;
+
+    // Publish: the dialog, the traced poster and the snapshot go up, the link lands on the
+    // clipboard and the library card shows the globe; Update link keeps the link; the switch
+    // and Unpublish change the link.
+    let trace = |s: &mut Shot| {
+        let mut n = 0;
+        while s.ed.export.is_some() && n < 3000 {
+            s.frames(1);
+            let _ = s.ed.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            n += 1;
+        }
+    };
+    a.open_file_row("file-publish")?;
+    serve(&mut a, &mut pa);
+    sync(&mut a, &mut pa, &mut server);
+    a.frames(12);
+    let opened = a.ed.ui.publish_open
+        && a.ed.ui.publish.as_ref().is_some_and(|r| r.url.is_none() && r.copy)
+        && ["publish-go", "publish-cancel", "publish-allow-copy"].iter().all(|h| a.ed.ui.hits.contains_key(*h))
+        && !a.ed.ui.hits.contains_key("publish-unpublish");
+    a.save_png(&dir.join("app-2x-publish.png"))?;
+    a.ui_click("publish-allow-copy")?;
+    serve(&mut a, &mut pa);
+    let off = a.ed.ui.publish.as_ref().is_some_and(|r| !r.copy);
+    a.ui_click("publish-go")?;
+    serve(&mut a, &mut pa);
+    let tracing = a.ed.publishing() && a.ed.ui.publish.as_ref().is_some_and(|r| r.busy);
+    trace(&mut a);
+    sync(&mut a, &mut pa, &mut server);
+    a.frames(12);
+    let share = server.shares.first().cloned();
+    let url = share.as_ref().map(|s| s.url());
+    check(
+        opened
+            && off
+            && tracing
+            && share
+                .as_ref()
+                .is_some_and(|s| !s.copy && s.poster.starts_with(b"\x89PNG") && Scene::from_vox(&s.bytes).is_ok())
+            && a.copied == url
+            && a.ed.ui.publish.as_ref().is_some_and(|r| r.url == url && !r.busy)
+            && a.ed.ui.hits.contains_key("publish-unpublish")
+            && a.ed.ui.toast_text() == Some("Published. The link is on your clipboard."),
+        format!(
+            "Publish traces the poster, puts the snapshot at a public link and copies it ({:?})",
+            a.ed.ui.toast_text()
+        ),
+    )?;
+    a.save_png(&dir.join("app-2x-publish-done.png"))?;
+
+    // Update link: the scene as it is now, at the same link.
+    edit(&mut a, [1, 1, 1], 4);
+    a.ui_click("publish-go")?;
+    serve(&mut a, &mut pa);
+    trace(&mut a);
+    sync(&mut a, &mut pa, &mut server);
+    let now = server.shares.first().is_some_and(|s| {
+        Scene::from_vox(&s.bytes).is_ok_and(|l| l.world_voxels(false) == a.ed.scene.world_voxels(false))
+    });
+    a.ui_click("publish-allow-copy")?;
+    serve(&mut a, &mut pa);
+    sync(&mut a, &mut pa, &mut server);
+    a.ui_click("publish-copy-link")?;
+    serve(&mut a, &mut pa);
+    check(
+        now && server.shares.len() == 1
+            && server.shares[0].url().as_str() == url.as_deref().unwrap_or_default()
+            && server.shares[0].copy
+            && a.copied == url,
+        "Update link puts the scene as it is now at the same link; the switch and Copy work".into(),
+    )?;
+    a.ui_click("publish-cancel")?;
+    a.frames(2);
+    menu(&mut a)?;
+    let badge = a.ed.ui.projects.iter().any(|r| r.current && r.public);
+    a.save_png(&dir.join("app-2x-publish-library.png"))?;
+    a.ed.ui.projects_open = false;
+    a.frames(2);
+
+    // Unpublish: the link stops working.
+    a.frames_with(2, vec![key(egui::Key::K, egui::Modifiers::COMMAND)]);
+    a.frames_with(1, vec![egui::Event::Text("publish".into())]);
+    a.frames_with(2, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+    serve(&mut a, &mut pa);
+    sync(&mut a, &mut pa, &mut server);
+    a.frames(12);
+    a.ui_click("publish-unpublish")?;
+    serve(&mut a, &mut pa);
+    sync(&mut a, &mut pa, &mut server);
+    check(
+        badge
+            && server.shares.is_empty()
+            && a.ed.ui.publish.as_ref().is_some_and(|r| r.url.is_none())
+            && a.ed.ui.toast_text() == Some("Unpublished: the link no longer works"),
+        format!(
+            "the library card shows a public scene; Cmd-K opens Publish and Unpublish stops the link ({:?})",
+            a.ed.ui.toast_text()
+        ),
+    )?;
+    a.frames_with(2, vec![key(egui::Key::Escape, egui::Modifiers::NONE)]);
+    check(!a.ed.ui.publish_open, "Escape closes the publish dialog".into())?;
 
     // Export library: every scene in it, as one zip of .vox files.
     let scenes = server.projects.len();
