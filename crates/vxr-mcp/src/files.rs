@@ -77,6 +77,13 @@ fn own_tools() -> Vec<(&'static str, String, Value)> {
                 "overwrite": {"type": "boolean", "description": "replace the file even though it changed on disk since this session opened or saved it"},
             }, "additionalProperties": false}),
         ),
+        (
+            "rename_scene",
+            "Rename the open scene's .vox file in its folder, as vxr's Rename… does; save then writes to the new name (a scene never saved gets its new path only). Unsaved edits stay unsaved. Refused, with why, for a name a file cannot have (empty, starting with a dot, over 200 characters, or with / \\ : * ? \" < > | or a control character) and for a name another file in that folder already has: it never replaces a file. To write a copy under a new name and keep the old file, call save with path instead.".into(),
+            json!({"type": "object", "properties": {
+                "name": {"type": "string", "description": "the new file name, with or without .vox, in the same folder"},
+            }, "required": ["name"], "additionalProperties": false}),
+        ),
     ]
 }
 
@@ -246,6 +253,7 @@ impl Files {
             "new_scene" => self.new_scene(args),
             "open" => self.open_file(args),
             "save" => self.save(args),
+            "rename_scene" => self.rename_scene(args),
             "export" => self.export(args),
             "done" => {
                 let s: String = vxr_ops::sanitize(args.get("summary").and_then(Value::as_str).unwrap_or(""))
@@ -454,6 +462,44 @@ impl Files {
             clean(o.rel.as_bytes()),
             o.bytes.len()
         ))
+    }
+
+    /// `rename_scene`: the open scene's file renamed in its folder, which save writes to after.
+    fn rename_scene(&mut self, args: &Value) -> R {
+        let input = args.get("name").and_then(Value::as_str).ok_or("name: the scene's new name")?;
+        let stem = vxr_core::files::scene_stem(input)?;
+        let o = self.open.as_ref().ok_or(NO_SCENE)?;
+        let rel = Path::new(&o.rel).with_file_name(format!("{stem}.vox")).to_string_lossy().into_owned();
+        let to = self.resolve(&rel)?;
+        let o = self.open.as_mut().unwrap();
+        let old = std::mem::replace(&mut o.rel, rel);
+        if std::fs::symlink_metadata(&o.path).is_err() {
+            // Never saved: there is no file to move yet, and none of that name to replace.
+            if std::fs::symlink_metadata(&to).is_ok() {
+                o.rel = old;
+                return Err(format!("not renamed: a file named {stem}.vox is already there"));
+            }
+            o.path = to;
+            return Ok(format!(
+                "renamed {} to {}: save writes it there",
+                clean(old.as_bytes()),
+                clean(o.rel.as_bytes())
+            ));
+        }
+        let moved = match vxr_core::files::rename_vox(&o.path, &stem) {
+            Ok(moved) => moved,
+            Err(e) => {
+                o.rel = old;
+                return Err(format!("not renamed: {e}"));
+            }
+        };
+        if let Some(k) = self.known.remove(&o.path) {
+            self.known.insert(moved.clone(), k);
+        }
+        // The renamed file has no .bak of its own yet: the next save over it makes one.
+        self.backed_up.remove(&o.path);
+        o.path = moved;
+        Ok(format!("renamed {} to {}", clean(old.as_bytes()), clean(o.rel.as_bytes())))
     }
 
     /// `export`: the OBJ files, the PNG slices or the isometric sprite of the open scene, written under the root.

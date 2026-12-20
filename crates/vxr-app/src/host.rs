@@ -68,6 +68,14 @@ pub struct Saved {
     pub copy: u64,
 }
 
+/// Where a renamed file went.
+pub enum Moved {
+    /// Renamed: to this path, where the host has files.
+    Now(Option<PathBuf>),
+    /// The page renames it and calls back ([`renamed_file`], or [`rename_failed`]).
+    Later,
+}
+
 /// What differs between this machine's hosts. Every method that writes returns `Ok(None)`
 /// when the user cancelled.
 pub trait Platform {
@@ -89,6 +97,32 @@ pub trait Platform {
         name: &str,
         bytes: &[u8],
     ) -> Result<Option<Saved>, String>;
+
+    /// Save As: write the scene's `.vox` bytes to a new file wherever the user chooses,
+    /// suggesting `name` beside `current` (the scene's file, if any), as project `project` (a new id, under which the browser keeps the
+    /// new file's handle or copy). Like [`Platform::save_vox`], a browser writing through a
+    /// handle answers later.
+    fn save_vox_as(
+        &mut self,
+        current: Option<&Path>,
+        project: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<Option<Saved>, String>;
+
+    /// Whether Save As asks for the new name in the top bar rather than a file picker: a
+    /// browser with no save picker (Safari, Firefox), which downloads the file under it.
+    fn asks_name(&self) -> bool {
+        false
+    }
+
+    /// Rename project `project`'s file to `<stem>.vox` in its folder: the file at `path` where
+    /// the host has files, else the file behind the browser's handle, which the page renames
+    /// later. A file of that name already there is never replaced.
+    fn rename_file(&mut self, _project: &str, path: Option<&Path>, stem: &str) -> Result<Moved, String> {
+        let path = path.ok_or("this scene's file cannot be renamed here")?;
+        vxr_core::files::rename_vox(path, stem).map(|to| Moved::Now(Some(to)))
+    }
 
     /// Open a project from the list: its file on the desktop, its handle or kept copy in the
     /// browser (which answers later, as [`Platform::pick_open`] does).
@@ -275,9 +309,72 @@ pub fn run_action(ed: &mut Editor, p: &mut dyn Platform, action: Action) {
         }
         Action::SignOut => ed.library.sign_out(),
         Action::ExportLibrary => ed.library.export(),
+        Action::OpenPublish => {
+            if ed.library.account.user().is_none() {
+                ed.ui.open_account();
+                return toast(ed, "Sign in to publish a scene to a public link".into());
+            }
+            ed.ui.file_menu = false;
+            ed.ui.cmdk = None;
+            ed.ui.publish_open = true;
+            // The links may have changed on another device.
+            ed.library.list();
+        }
+        Action::Publish => {
+            let bytes = match vox_bytes(&ed.scene) {
+                Ok(b) => b,
+                Err(e) => return toast(ed, format!("Could not publish: {e}")),
+            };
+            let name = ed.ui.scene_name.clone();
+            let project = ed.projects.ensure(&name);
+            if let Err(e) = ed.start_publish(project, name, bytes) {
+                toast(ed, format!("Could not publish: {e}"));
+            }
+        }
+        Action::ShareCopy(copy) => {
+            let Some(project) = ed.projects.current.clone() else { return };
+            if ed.library.share(&ed.projects, &project).is_some() {
+                ed.library.set_share_copy(&ed.projects, &project, copy);
+            } else {
+                ed.publish_copy = copy;
+            }
+        }
+        Action::Unpublish => {
+            let Some(project) = ed.projects.current.clone() else { return };
+            ed.library.unpublish(&ed.projects, &project);
+        }
+        Action::CopyShareLink => {
+            let Some(project) = ed.projects.current.clone() else { return };
+            let Some(url) = ed.library.share(&ed.projects, &project).map(|s| s.url.clone()) else { return };
+            ctx.copy_text(url);
+            toast(ed, "Copied the link".into());
+        }
         Action::DeleteAccount => {
             let email = ed.ui.sign_in.confirm.clone();
             ed.library.delete_account(&email);
+        }
+        Action::SaveAs if p.asks_name() => ed.ui.start_scene_rename(true),
+        Action::SaveAs => save_as(ed, p, None),
+        Action::SaveAsNamed => {
+            let input = ed.ui.scene_rename_to.take().unwrap_or_default();
+            match vxr_core::files::scene_stem(&input) {
+                Ok(stem) => save_as(ed, p, Some(format!("{stem}.vox"))),
+                Err(e) => toast(ed, format!("Could not save: {e}")),
+            }
+        }
+        Action::RenameScene => {
+            let input = ed.ui.scene_rename_to.take().unwrap_or_default();
+            match rename_scene(ed, p, &input) {
+                Ok(Some(name)) => {
+                    toast(ed, format!("Renamed to {name}"));
+                    ed.agent_renamed(Ok(name));
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    toast(ed, format!("Could not rename: {e}"));
+                    ed.agent_renamed(Err(e));
+                }
+            }
         }
         Action::DownloadVox => {
             let bytes = match vox_bytes(&ed.scene) {
@@ -504,6 +601,114 @@ pub fn saved(ed: &mut Editor, p: &mut dyn Platform, saved: Saved, position: u64)
     ed.mark_saved_at(position);
 }
 
+/// Save As: write the scene to a new file the user picks, suggesting `name` (else the
+/// scene's name), which the open scene then is, as a project of its own. The project it
+/// leaves keeps its file as last saved.
+fn save_as(ed: &mut Editor, p: &mut dyn Platform, name: Option<String>) {
+    let ctx = ed.ctx.clone();
+    let bytes = match vox_bytes(&ed.scene) {
+        Ok(b) => b,
+        Err(e) => return ed.ui.toast(&ctx, format!("Could not save: {e}")),
+    };
+    let name = name.unwrap_or_else(|| {
+        let n = &ed.ui.scene_name;
+        if n.to_ascii_lowercase().ends_with(".vox") { n.clone() } else { format!("{n}.vox") }
+    });
+    let id = ed.projects.new_id();
+    match p.save_vox_as(ed.path.as_deref(), &id, &name, &bytes) {
+        Ok(Some(s)) => saved_as(ed, p, &id, s, ed.scene.history().position()),
+        Ok(None) => {}
+        Err(e) => ed.ui.toast(&ctx, format!("Could not save: {e}")),
+    }
+}
+
+/// Save As wrote the scene at history `position` as `saved`, the file of new project `id`.
+pub fn saved_as(ed: &mut Editor, p: &mut dyn Platform, id: &str, file: Saved, position: u64) {
+    ed.projects.saved_as(id, &file.name);
+    // The list shows the new project with its picture, as a draft would have given it.
+    if let Ok(t) = vxr_ops::look::thumbnail(&ed.scene, THUMB) {
+        ed.projects.set_thumb(id, &t);
+    }
+    saved(ed, p, file, position);
+}
+
+/// Rename the open scene to `input` (as typed: `.vox` or not): its file in the same folder,
+/// its project, its window title and its place in the library. The new name, or None when
+/// the page renames the file and answers later ([`renamed_file`]).
+pub fn rename_scene(ed: &mut Editor, p: &mut dyn Platform, input: &str) -> Result<Option<String>, String> {
+    let stem = vxr_core::files::scene_stem(input)?;
+    let old = ed.ui.scene_name.clone();
+    let project = ed.projects.current.clone().and_then(|id| ed.projects.get(&id).cloned());
+    let file = ed.path.is_some() || project.as_ref().is_some_and(Project::has_file);
+    let name = if file || old.to_ascii_lowercase().ends_with(".vox") { format!("{stem}.vox") } else { stem.clone() };
+    let Some(project) = project else {
+        // Never saved and no draft yet: only the title changes, and Save suggests it.
+        named(ed, p, &name);
+        return Ok(Some(name));
+    };
+    if name == old {
+        return Ok(Some(name));
+    }
+    let path = ed.path.clone().or(project.path.clone());
+    let to = if path.is_some() || project.handle {
+        match p.rename_file(&project.id, path.as_deref(), &stem)? {
+            Moved::Now(to) => to,
+            Moved::Later => {
+                ed.renaming = Some((project.id.clone(), name));
+                return Ok(None);
+            }
+        }
+    } else {
+        // Kept only in this device's storage or the library: a name of its own in the list.
+        if ed.projects.name_taken(&project.id, &name) {
+            return Err(format!("another scene is named {stem}"));
+        }
+        None
+    };
+    renamed(ed, p, &project.id, &name, to);
+    Ok(Some(name))
+}
+
+/// The page renamed project `id`'s file to `name`.
+pub fn renamed_file(ed: &mut Editor, p: &mut dyn Platform, name: &str) {
+    let ctx = ed.ctx.clone();
+    let Some((id, wanted)) = ed.renaming.take() else { return };
+    // The page answers with the file's own name.
+    let name = if name.is_empty() { wanted } else { name.to_string() };
+    renamed(ed, p, &id, &name, None);
+    ed.ui.toast(&ctx, format!("Renamed to {name}"));
+    ed.agent_renamed(Ok(name));
+}
+
+/// The page could not rename the file: `why`.
+pub fn rename_failed(ed: &mut Editor, why: &str) {
+    let ctx = ed.ctx.clone();
+    if ed.renaming.take().is_none() {
+        return;
+    }
+    let e = format!("Could not rename: {why}");
+    ed.ui.toast(&ctx, e.clone());
+    ed.agent_renamed(Err(why.into()));
+}
+
+/// Project `id` is named `name` now, its file at `path` when that moved.
+fn renamed(ed: &mut Editor, p: &mut dyn Platform, id: &str, name: &str, path: Option<PathBuf>) {
+    ed.projects.renamed(id, name, path.as_deref());
+    if path.is_some() {
+        ed.path = path;
+    }
+    ed.library.rename(&ed.projects, id);
+    if ed.projects.current.as_deref() == Some(id) {
+        named(ed, p, name);
+    }
+}
+
+/// The open scene's name and window title are `name`.
+fn named(ed: &mut Editor, p: &mut dyn Platform, name: &str) {
+    ed.ui.scene_name = name.into();
+    p.named(name);
+}
+
 /// Whether Save puts project `id` in the library: signed in, and it is there already, is a
 /// new scene, or the user asked (`add`).
 fn to_library(ed: &Editor, id: &str, add: bool) -> bool {
@@ -638,6 +843,15 @@ pub fn fetched(ed: &mut Editor, p: &mut dyn Platform, id: u32, reply: Reply) {
                 }
             }
             Event::Listed => catch_up(ed),
+            Event::Published { url, new } => {
+                ctx.copy_text(url);
+                let text = if new {
+                    "Published. The link is on your clipboard."
+                } else {
+                    "Updated the link. It is on your clipboard."
+                };
+                ed.ui.toast(&ctx, text.to_string());
+            }
             Event::Export { name, bytes, count } => {
                 let what = if count == 1 { "1 scene".to_string() } else { format!("{count} scenes") };
                 match p.save_zip(&name, &bytes) {

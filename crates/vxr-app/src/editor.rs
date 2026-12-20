@@ -20,8 +20,8 @@ use crate::render::{EXPORT_SIZES, Export};
 use crate::review::{Answer, Review, Script};
 use crate::touch::Touches;
 use crate::ui::{
-    AccountRow, Action, AiAction, ChatView, EditRow, FontBytes, Hybrid, LayerRow, Named, ProjectRow, RestoreAsk, Stats,
-    Sync, TourStep, TreeRow, group_thousands,
+    AccountRow, Action, AiAction, ChatView, EditRow, FontBytes, Hybrid, LayerRow, Named, ProjectRow, PublishRow,
+    RestoreAsk, Stats, Sync, TourStep, TreeRow, group_thousands,
 };
 
 /// Input quiet for this long raises the preview's budget (spikes/preview/RESULTS.md).
@@ -154,6 +154,12 @@ pub struct Editor {
     /// connection, [`Editor::loads`] when it asked and, once the confirm closed, whether the
     /// user started the new scene.
     agent_new: Option<(u64, u64, Option<bool>)>,
+    /// An agent's `rename_scene`: the agent's connection and, once the host ran it, how it
+    /// went (the new name, or why not).
+    agent_rename: Option<(u64, Option<Result<String, String>>)>,
+    /// A rename the page is doing to the file behind its handle: the project and the name it
+    /// asked for ([`crate::host::renamed_file`]).
+    pub renaming: Option<(String, String)>,
     /// How many scenes were loaded (opened or started new), to tell which scene is shown.
     loads: u64,
     /// Seconds on a clock that runs without frames (the desktop's monotonic clock; the page sets
@@ -167,6 +173,11 @@ pub struct Editor {
     pub exported: Option<(Vec<u8>, (u32, u32))>,
     /// The last finished embed poster (a PNG), for the host to write with the embed folder.
     pub embedded: Option<Vec<u8>>,
+    /// A publish waiting for its poster to trace: the project, its name and the snapshot.
+    publish_job: Option<(String, String, Vec<u8>)>,
+    /// Whether a scene not published yet lets visitors open a copy (the publish dialog's
+    /// switch before the first publish).
+    pub publish_copy: bool,
     /// The last finished turntable's frames (PNGs, in order), for the host to write as a folder.
     pub turned: Option<Vec<Vec<u8>>>,
     /// Files a terminal agent's `export` made, for the host to hand over with its answer (the
@@ -338,12 +349,16 @@ impl Editor {
             saved_at: 0,
             agent_host: Vec::new(),
             agent_new: None,
+            agent_rename: None,
+            renaming: None,
             loads: 0,
             wall_clock: default_wall_clock,
             frame_at: (0.0, 0.0),
             export: None,
             exported: None,
             embedded: None,
+            publish_job: None,
+            publish_copy: true,
             turned: None,
             agent_files: Vec::new(),
             agent_render: None,
@@ -530,6 +545,15 @@ impl Editor {
                 })
             }
         };
+        self.ui.publish = self.ui.publish_open.then(|| {
+            let share = self.projects.current.as_deref().and_then(|id| self.library.share(&self.projects, id));
+            PublishRow {
+                name: self.ui.scene_name.clone(),
+                url: share.map(|s| s.url.clone()),
+                copy: share.map_or(self.publish_copy, |s| s.copy),
+                busy: self.publish_job.is_some() || self.library.publishing(),
+            }
+        });
         let opening = self.ui.projects_open && !self.projects_shown;
         self.projects_shown = self.ui.projects_open;
         if !self.ui.projects_open {
@@ -575,6 +599,7 @@ impl Editor {
                     unsaved: p.draft.is_some() || (here && unsaved),
                     current: here,
                     thumb: None,
+                    public: library.share(&self.projects, &p.id).is_some(),
                 };
                 (p.id.clone(), row)
             })
@@ -2305,6 +2330,7 @@ impl Editor {
             || !self.agent_host.is_empty()
             || self.agent_render.is_some()
             || matches!(self.agent_new, Some((_, _, Some(_))))
+            || matches!(self.agent_rename, Some((_, Some(_))))
             || self.ui.toast_unshown()
             || self.scene.reshapes() != self.shape.0
             || !self.scene.map.dirty_bricks.is_empty()
@@ -2336,6 +2362,8 @@ impl Editor {
         !self.agent_host.is_empty()
             // An agent's New scene waits for the user's answer to its confirm.
             || matches!(self.agent_new, Some((_, _, None)))
+            // An agent's rename waits for the host (in the browser, the page) to answer.
+            || matches!(self.agent_rename, Some((_, None)))
             || self.gesture.is_some()
             || self.moving.is_some()
             || self.marquee.is_some()
@@ -2415,6 +2443,9 @@ impl Editor {
         }
         if name == vxr_mcp::live::SAVE || name == vxr_mcp::live::NEW_SCENE {
             return self.agent_file(conn, client, name).map(|r| r.map(Reply::from));
+        }
+        if name == vxr_mcp::live::RENAME_SCENE {
+            return self.agent_rename_scene(conn, args).map(|r| r.map(Reply::from));
         }
         let notice = self.agents.take_notices(conn);
         self.agents.camera = Some(self.look_camera());
@@ -2692,6 +2723,46 @@ impl Editor {
                 .call(&mut self.scene, conn, client, "scene_summary", &serde_json::json!({}))
                 .map(|t| format!("new scene\n{t}")),
         )
+    }
+
+    /// An agent's `rename_scene`: the window's own Rename (the file menu's Rename…, through
+    /// the host), answered once the host has renamed the file, its project and its place in
+    /// the library, or said why not.
+    fn agent_rename_scene(&mut self, conn: u64, args: &serde_json::Value) -> Option<Result<String, String>> {
+        match self.agent_rename.take() {
+            Some((c, Some(done))) if c == conn => {
+                return Some(done.map(|name| format!("renamed the scene to {name}")));
+            }
+            // Another agent's rename is under way, or this one's: it waits.
+            Some(pending) => {
+                self.agent_rename = Some(pending);
+                return None;
+            }
+            None => {}
+        }
+        if self.review.is_some() {
+            return Some(Err(
+                "edits wait for the user's review in vxr: rename_scene once they apply or discard them (review_status tells you)".into(),
+            ));
+        }
+        let Some(name) = args.get("name").and_then(|n| n.as_str()) else {
+            return Some(Err("rename_scene needs name: the scene's new name".into()));
+        };
+        if let Err(e) = vxr_core::files::scene_stem(name) {
+            return Some(Err(e));
+        }
+        self.ui.scene_rename_to = Some(name.into());
+        self.agent_host.push(Action::RenameScene);
+        self.agent_rename = Some((conn, None));
+        None
+    }
+
+    /// The host renamed the scene for an agent (or the user): how it went, for an agent's
+    /// `rename_scene` waiting on it.
+    pub fn agent_renamed(&mut self, done: Result<String, String>) {
+        if let Some((_, answer @ None)) = &mut self.agent_rename {
+            *answer = Some(done);
+        }
     }
 
     /// A resource a terminal agent reads, or None for a uri that names nothing. Under the
@@ -3058,6 +3129,23 @@ impl Editor {
         Ok(())
     }
 
+    /// Publish the scene as it is now to `project`'s public link, named `name`: trace its
+    /// poster, then send the snapshot `vox` with it (see the embed branch of the frame's
+    /// export check).
+    pub fn start_publish(&mut self, project: String, name: String, vox: Vec<u8>) -> Result<(), String> {
+        if self.publish_job.is_some() || self.library.publishing() {
+            return Err("a publish is already on its way".into());
+        }
+        self.start_embed_poster()?;
+        self.publish_job = Some((project, name, vox));
+        Ok(())
+    }
+
+    /// Whether a publish waits for its poster, or for its answer.
+    pub fn publishing(&self) -> bool {
+        self.publish_job.is_some() || self.library.publishing()
+    }
+
     /// Start a PNG export of the corner's view with the Render panel's settings.
     pub fn start_export(&mut self) -> Result<(), String> {
         let r = Export::start(
@@ -3357,6 +3445,14 @@ impl Editor {
                 self.agent_poster = Some(png);
                 None
             }
+            Some((Ok((png, _)), _)) if embed && self.publish_job.is_some() => {
+                self.export = None;
+                if let Some((project, name, vox)) = self.publish_job.take() {
+                    let copy = self.library.share(&self.projects, &project).is_none().then_some(self.publish_copy);
+                    self.library.publish(&self.projects, &project, &name, vox, Some(png), copy);
+                }
+                None
+            }
             Some((Ok((png, _)), _)) if embed => {
                 self.export = None;
                 self.embedded = Some(png);
@@ -3367,7 +3463,8 @@ impl Editor {
                 if agent {
                     self.agent_rendered = Some(Err(format!("could not embed: {e}")));
                 }
-                self.ui.toast(&self.ctx, format!("Could not embed: {e}"));
+                let what = if self.publish_job.take().is_some() { "publish" } else { "embed" };
+                self.ui.toast(&self.ctx, format!("Could not {what}: {e}"));
                 None
             }
             Some((Ok((png, _)), (w, h))) if agent => {

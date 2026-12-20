@@ -539,6 +539,58 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
+/// The most characters a scene name may have: the library keeps no more (`NAME_CHARS` in the
+/// Worker's `projects.ts`).
+pub const NAME_CHARS: usize = 200;
+
+/// A scene name as the user typed it, made into a file stem: trimmed, without a `.vox` end.
+/// Refused, with why: an empty name, a name over [`NAME_CHARS`], one that starts with a dot
+/// (a hidden file), and one with a character no file name on macOS, Windows or Linux may
+/// hold (`/ \ : * ? " < > |` or a control character).
+pub fn scene_stem(input: &str) -> Result<String, String> {
+    let name = input.trim();
+    let stem = name.strip_suffix(".vox").or_else(|| name.strip_suffix(".VOX")).unwrap_or(name).trim_end();
+    if stem.is_empty() {
+        return Err("a scene name cannot be empty".into());
+    }
+    if stem.chars().count() > NAME_CHARS {
+        return Err(format!("a scene name has at most {NAME_CHARS} characters"));
+    }
+    if stem.starts_with('.') {
+        return Err("a scene name cannot start with a dot".into());
+    }
+    if let Some(c) = stem.chars().find(|c| c.is_control() || r#"/\:*?"<>|"#.contains(*c)) {
+        let shown = if c.is_control() { "a control character".to_string() } else { format!("\"{c}\"") };
+        return Err(format!("a scene name cannot hold {shown}"));
+    }
+    Ok(stem.to_string())
+}
+
+/// Rename the `.vox` file at `path` to `<stem>.vox` in the same folder and return its new
+/// path. A file already there is never replaced: the rename is refused, unless it is the same
+/// file (a change of case only, on a file system that ignores case). A symlink is refused, as
+/// in [`write_new`].
+pub fn rename_vox(path: &Path, stem: &str) -> Result<PathBuf, String> {
+    let to = path.with_file_name(format!("{stem}.vox"));
+    if to == path {
+        return Ok(to);
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => {}
+        Ok(_) => return Err(format!("{} is not a regular file", path.display())),
+        Err(e) => return Err(format!("could not rename {}: {e}", path.display())),
+    }
+    let same = |a: &Path, b: &Path| match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if std::fs::symlink_metadata(&to).is_ok() && !same(path, &to) {
+        return Err(format!("{stem}.vox already exists in that folder"));
+    }
+    std::fs::rename(path, &to).map_err(|e| format!("could not rename {}: {e}", path.display()))?;
+    Ok(to)
+}
+
 /// CRC-32 (IEEE), as zip stores it, a byte at a time through a table: a whole library is up to
 /// 100 MB.
 fn crc32(bytes: &[u8]) -> u32 {
@@ -865,5 +917,36 @@ mod tests {
         // A scene whose sprite would pass the limit is refused before it is drawn.
         let big = Scene::new([4000, 4000, 4000]);
         assert!(sprite_png(&big, None).unwrap_err().contains("too large"));
+    }
+
+    #[test]
+    fn scene_stem_trims_drops_vox_and_refuses_names_no_file_system_takes() {
+        assert_eq!(scene_stem("  island.vox ").unwrap(), "island");
+        assert_eq!(scene_stem("Island v2").unwrap(), "Island v2");
+        for bad in ["", "  ", ".vox", ".hidden", "a/b", "a\\b", "a:b", "a?b", "a\u{7}b", &"x".repeat(NAME_CHARS + 1)] {
+            assert!(scene_stem(bad).is_err(), "{bad:?} should be refused");
+        }
+        assert_eq!(scene_stem(&"é".repeat(NAME_CHARS)).unwrap().chars().count(), NAME_CHARS);
+    }
+
+    #[test]
+    fn rename_vox_moves_the_file_in_its_folder_and_never_replaces_another() {
+        let dir = std::env::temp_dir().join(format!("vxr-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.vox"), dir.join("b.vox"));
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        let err = rename_vox(&a, "b").unwrap_err();
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!((std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap()), (b"a".to_vec(), b"b".to_vec()));
+        let c = rename_vox(&a, "c").unwrap();
+        assert_eq!((c.clone(), std::fs::read(&c).unwrap()), (dir.join("c.vox"), b"a".to_vec()));
+        assert!(!a.exists());
+        // A change of case is the same file where the file system ignores case.
+        let upper = rename_vox(&c, "C").unwrap();
+        assert_eq!(std::fs::read(&upper).unwrap(), b"a");
+        assert!(rename_vox(&dir.join("gone.vox"), "d").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
