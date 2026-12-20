@@ -4,7 +4,7 @@ use std::rc::Rc;
 use vxr_app::bridge::{Out, Page};
 use vxr_app::editor::{Button, Finger, NEW_SIZE};
 use vxr_app::files::{File, vox_bytes, zip};
-use vxr_app::host::{Drawn, Host, Opened, Platform, Saved, run_action};
+use vxr_app::host::{Drawn, Host, Moved, Opened, Platform, Saved, run_action};
 use vxr_app::projects::{Project, Projects, Read, Store, content_hash, file_key};
 use vxr_app::theme::ThemeChoice;
 use vxr_app::ui::FontBytes;
@@ -41,6 +41,14 @@ extern "C" {
     fn page_has_handles() -> bool;
     #[wasm_bindgen(js_namespace = vxrHost, js_name = saveVox)]
     fn page_save_vox(id: &str, name: &str, bytes: &[u8]);
+    /// Save As through a new file picker, whatever the project kept; the page answers with
+    /// [`App::saved`] or [`App::save_failed`].
+    #[wasm_bindgen(js_namespace = vxrHost, js_name = saveVoxAs)]
+    fn page_save_vox_as(id: &str, name: &str, bytes: &[u8]);
+    /// Rename the file behind project `id`'s handle to `name` in its folder; the page answers
+    /// with [`App::renamed`] or [`App::rename_failed`].
+    #[wasm_bindgen(js_namespace = vxrHost, js_name = renameFile)]
+    fn page_rename_file(id: &str, name: &str);
     #[wasm_bindgen(js_namespace = vxrHost, js_name = openProject)]
     fn page_open_project(id: &str, name: &str);
     #[wasm_bindgen(js_namespace = vxrHost, js_name = storeGet)]
@@ -108,6 +116,8 @@ fn embed_viewer() -> Result<Option<Vec<File>>, String> {
 struct Browser {
     /// The page took a Save that it finishes later.
     pending: bool,
+    /// The Save the page took is a Save As, to this new project.
+    pending_as: Option<String>,
     /// Saves are written through a handle rather than downloaded.
     written: bool,
     /// A download Save kept a copy of the file for this project, with its [`content_hash`].
@@ -193,6 +203,39 @@ impl Platform for Browser {
         page_store_put(&file_key(project), bytes);
         self.kept = Some((project.into(), content_hash(bytes)));
         Ok(Some(Saved { name: name.into(), copy: bytes.len() as u64, ..Default::default() }))
+    }
+
+    /// With File System Access, the save picker, always (the new file gets its own handle);
+    /// without, a download under the name typed in the top bar ([`Platform::asks_name`]),
+    /// kept as the new project's copy.
+    fn save_vox_as(
+        &mut self,
+        _: Option<&std::path::Path>,
+        project: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<Option<Saved>, String> {
+        if page_has_handles() {
+            page_save_vox_as(project, name, bytes);
+            self.pending = true;
+            self.pending_as = Some(project.into());
+            return Ok(None);
+        }
+        page_download(bytes, name, "application/octet-stream");
+        page_store_put(&file_key(project), bytes);
+        self.kept = Some((project.into(), content_hash(bytes)));
+        Ok(Some(Saved { name: name.into(), copy: bytes.len() as u64, ..Default::default() }))
+    }
+
+    fn asks_name(&self) -> bool {
+        !page_has_handles()
+    }
+
+    /// A file behind a handle is renamed by the page (`FileSystemHandle.move`, Chrome and
+    /// Edge); a downloaded file is the user's, out of the page's reach.
+    fn rename_file(&mut self, project: &str, _: Option<&std::path::Path>, stem: &str) -> Result<Moved, String> {
+        page_rename_file(project, &format!("{stem}.vox"));
+        Ok(Moved::Later)
     }
 
     fn pick_palette(&mut self) -> Result<Option<(String, Vec<u8>)>, String> {
@@ -294,6 +337,8 @@ pub struct App {
     /// its project and [`Editor::loads`] then, so a finish after another scene took its place
     /// is not taken for this one's.
     saving: Option<(u64, Option<String>, u64)>,
+    /// The Save the page is finishing is a Save As, to this new project.
+    saving_as: Option<String>,
 }
 
 /// Start the editor on `canvas` with the `.vox` bytes (an empty array opens a new scene).
@@ -357,6 +402,7 @@ pub async fn start(
         due: 0.0,
         preloaded: HashMap::new(),
         saving: None,
+        saving_as: None,
     })
 }
 
@@ -637,6 +683,7 @@ impl App {
                 if browser.pending {
                     self.saving =
                         Some((editor.scene.history().position(), editor.projects.current.clone(), editor.loads()));
+                    self.saving_as = browser.pending_as;
                 }
                 if let Some((id, hash)) = browser.kept {
                     editor.projects.set_source(&id, hash);
@@ -793,23 +840,36 @@ impl App {
     pub fn saved(&mut self, name: &str) {
         self.woken = true;
         let Some((position, project, loads)) = self.saving.take() else { return };
+        let saving_as = self.saving_as.take();
         let editor = &self.host.editor;
         if editor.loads() != loads || editor.projects.current != project {
             return;
         }
         let saved = Saved { name: name.into(), handle: true, ..Default::default() };
-        vxr_app::host::saved(
-            &mut self.host.editor,
-            &mut Browser { written: true, ..Default::default() },
-            saved,
-            position,
-        );
+        let browser = &mut Browser { written: true, ..Default::default() };
+        match saving_as {
+            Some(id) => vxr_app::host::saved_as(&mut self.host.editor, browser, &id, saved, position),
+            None => vxr_app::host::saved(&mut self.host.editor, browser, saved, position),
+        }
+    }
+
+    /// The page renamed the open scene's file (Rename): to `name`, the file's own name now.
+    pub fn renamed(&mut self, name: &str) {
+        self.woken = true;
+        vxr_app::host::renamed_file(&mut self.host.editor, &mut Browser { written: true, ..Default::default() }, name);
+    }
+
+    /// The page could not rename the file: `why`.
+    pub fn rename_failed(&mut self, why: &str) {
+        self.woken = true;
+        vxr_app::host::rename_failed(&mut self.host.editor, why);
     }
 
     /// A Save the page took did not happen: cancelled (`why` empty) or failed.
     pub fn save_failed(&mut self, why: &str) {
         self.woken = true;
         self.saving = None;
+        self.saving_as = None;
         if !why.is_empty() {
             let ctx = self.host.editor.ctx.clone();
             self.host.editor.ui.toast(&ctx, format!("Could not save: {why}"));
@@ -825,11 +885,23 @@ impl App {
     /// Start the projects list from what the page preloaded: offer the newest draft back, or
     /// show the list. The demo scene the page started with is no file of the user's.
     pub fn launch(&mut self) {
+        self.launch_with(true);
+    }
+
+    /// [`Self::launch`] for a copy of a public link (`?open=s/<id>`): the copy stays in front,
+    /// with no draft offered back and no projects list over it.
+    pub fn launch_copy(&mut self) {
+        self.launch_with(false);
+    }
+
+    fn launch_with(&mut self, offers: bool) {
         self.woken = true;
         let editor = &mut self.host.editor;
         editor.projects = Projects::load(Box::new(Idb(std::mem::take(&mut self.preloaded))));
         editor.projects.reset(editor.scene.history().position());
-        vxr_app::host::launch(editor);
+        if offers {
+            vxr_app::host::launch(editor);
+        }
     }
 
     /// Ask the Worker who is signed in, which lists the library when someone is: at launch and
@@ -940,7 +1012,7 @@ impl App {
         let e = &self.host.editor;
         let (c, h) = (&e.cam, e.scene.history());
         format!(
-            r#"{{"voxels":{},"tool":"{:?}","shape":"{:?}","mirror":{},"mirrorAxes":[{},{},{}],"lock":{},"brushSize":{},"sizePanel":{},"lifting":{},"span":{},"selected":{},"region":"{:?}","brushInside":{},"hasClip":{},"bounds":[{},{},{}],"boundsPanel":{},"slot":{},"colorEdit":{},"slotOp":"{:?}","colors":{:?},"undo":{},"redo":{},"cmdk":{},"name":{:?},"size":[{},{}],"ppp":{},"cam":[{},{},{},{},{},{}],"ortho":{},"inView":[{},{}],"cameraHints":{},"view":{},"viewPanel":{},"savedViews":[{}],"saveViewPick":{},"fileMenu":{},"confirmNew":{},"theme":"{}","themeMenu":{},"touch":{},"paletteOpen":{},"themeShown":{:?},"guides":[{},{},{}],"mode":"{}","objects":{},"models":{},"picked":{},"tree":[{}],"treeOn":{},"picks":[{}],"renaming":{},"layers":[{}],"layerOn":{},"render":{{"shown":{},"spp":{},"rows":{},"current":{},"restarts":{},"timestamps":{},"panel":{},"full":{},"size":[{},{}],"maxSpp":{},"exposure":{},"gamma":{},"vignette":{},"aperture":{},"focus":{},"focusPick":{},"sky":{},"physicalSky":{},"export":{},"frame":{}}},"review":{},"undoLabel":{},"asks":{:?},"unsaved":{},"projectsMenu":{},"projects":[{}],"current":{},"restore":{},"confirmClose":{},"storage":[{},{}],"account":{},"signIn":{{"shown":{},"error":{},"checking":{},"challenge":{}}},"toast":{},"agents":{{"panel":{},"available":{},"web":{},"allowed":{},"review":{},"connecting":{},"error":{},"fail":{},"code":{:?},"clients":[{}],"edits":[{}],"chip":{:?},"live":[{}],"calls":[{}]}},"help":{},"tour":{}}}"#,
+            r#"{{"voxels":{},"tool":"{:?}","shape":"{:?}","mirror":{},"mirrorAxes":[{},{},{}],"lock":{},"brushSize":{},"sizePanel":{},"lifting":{},"span":{},"selected":{},"region":"{:?}","brushInside":{},"hasClip":{},"bounds":[{},{},{}],"boundsPanel":{},"slot":{},"colorEdit":{},"slotOp":"{:?}","colors":{:?},"undo":{},"redo":{},"cmdk":{},"name":{:?},"size":[{},{}],"ppp":{},"cam":[{},{},{},{},{},{}],"ortho":{},"inView":[{},{}],"cameraHints":{},"view":{},"viewPanel":{},"savedViews":[{}],"saveViewPick":{},"fileMenu":{},"confirmNew":{},"theme":"{}","themeMenu":{},"touch":{},"paletteOpen":{},"themeShown":{:?},"guides":[{},{},{}],"mode":"{}","objects":{},"models":{},"picked":{},"tree":[{}],"treeOn":{},"picks":[{}],"renaming":{},"layers":[{}],"layerOn":{},"render":{{"shown":{},"spp":{},"rows":{},"current":{},"restarts":{},"timestamps":{},"panel":{},"full":{},"size":[{},{}],"maxSpp":{},"exposure":{},"gamma":{},"vignette":{},"aperture":{},"focus":{},"focusPick":{},"sky":{},"physicalSky":{},"export":{},"frame":{}}},"review":{},"undoLabel":{},"asks":{:?},"unsaved":{},"projectsMenu":{},"projects":[{}],"current":{},"restore":{},"confirmClose":{},"publish":{},"storage":[{},{}],"account":{},"signIn":{{"shown":{},"error":{},"checking":{},"challenge":{}}},"toast":{},"agents":{{"panel":{},"available":{},"web":{},"allowed":{},"review":{},"connecting":{},"error":{},"fail":{},"code":{:?},"clients":[{}],"edits":[{}],"chip":{:?},"live":[{}],"calls":[{}]}},"help":{},"tour":{}}}"#,
             e.scene.map.voxels,
             e.ui.tool,
             e.ui.shape,
@@ -1102,6 +1174,15 @@ impl App {
                 r.name, r.when, r.changed
             )),
             e.ui.confirm_close,
+            match (&e.ui.publish, e.ui.publish_open) {
+                (Some(r), true) => format!(
+                    r#"{{"url":{},"copy":{},"busy":{}}}"#,
+                    r.url.as_ref().map_or("null".into(), |u| format!("{u:?}")),
+                    r.copy,
+                    r.busy
+                ),
+                _ => "null".into(),
+            },
             e.projects.usage(),
             vxr_app::projects::CAP,
             match &e.library.account {

@@ -151,7 +151,7 @@ Feature names below follow the update log [S1] unless another source is given.
 | Feature | MagicaVoxel | vxr | Priority | Why |
 |---|---|---|---|---|
 | Open `.vox` (all versions, scene graph) | [S2] | done (every object opens separately with its groups, linked copies and layers, hidden ones included) [8] | P1 | lossless |
-| Save `.vox` | [S2] | done [1]: lossless. An unedited save is byte-identical; edits re-encode only the edited models (plus the root group for new models), and every other chunk (materials, layers, cameras, names, notes, unknown chunks) keeps its bytes. An edited linked copy is split into its own model | P1 | lossless |
+| Save `.vox` | [S2] | done [1]: lossless. An unedited save is byte-identical; edits re-encode only the edited models (plus the root group for new models), and every other chunk (materials, layers, cameras, names, notes, unknown chunks) keeps its bytes. An edited linked copy is split into its own model. Save as… (Cmd-Shift-S) writes it to a new file the scene then is, and Rename… renames the file in its folder | P1 | lossless |
 | Choose what is saved | IO panel [S1 0.99.5.1] | missing | P3 | - |
 | Recover from a corrupted file | IO->File->Recover [S1 0.99.7.2] | missing | P3 | lossless |
 | OBJ with palette texture | Color-based simplification [S1 0.96.1] | done [9] (the top bar's Export menu or Cmd-K: what the view shows as greedy quads of one colour, a 256x1 palette PNG and its `.mtl`, bottom centre at the origin; three files beside each other natively, one zip download in the browser; materials not written) | P2 | - |
