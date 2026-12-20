@@ -20,7 +20,7 @@
 //   GET /s/:id.vox   the snapshot
 //   GET /s/:id.png   its poster
 //
-// A link the owner of vxr took down (`blocked`, set by hand in D1, see README "Deploy")
+// A link the owner of vxr took down (`blocked`, set by hand in D1, see docs/deploy.md)
 // answers 410. Snapshots count against the account's limit with its projects (`USED`), and an
 // account has at most `Limits.shares` links.
 import type { Env } from './index';
