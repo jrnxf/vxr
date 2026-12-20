@@ -214,6 +214,41 @@ async function saveVox(id, name, bytes) {
     app.save_failed(e.name === 'AbortError' ? '' : e.message || String(e));
   }
 }
+// Save As: always a new file from the picker, kept under the new project's id.
+async function saveVoxAs(id, name, bytes) {
+  try {
+    const handle = await showSaveFilePicker({ suggestedName: name, types: VOX_TYPES });
+    await window.vxrProjects.put('files/' + id, handle);
+    if (!(await allowed(handle, 'readwrite'))) throw new Error('the browser was not allowed to write it');
+    const w = await handle.createWritable();
+    await w.write(bytes);
+    await w.close();
+    app.saved(handle.name);
+  } catch (e) {
+    app.save_failed(e.name === 'AbortError' ? '' : e.message || String(e));
+  }
+}
+// Rename the file behind a project's handle in its folder. FileSystemHandle.move(name) is in
+// Chrome and Edge for files the user picked; elsewhere Save as writes it under a new name.
+async function renameFile(id, name) {
+  try {
+    const handle = await window.vxrProjects.get('files/' + id).catch(() => null);
+    if (!(handle instanceof FileSystemFileHandle)) throw new Error('this browser no longer keeps its file');
+    if (typeof handle.move !== 'function') {
+      throw new Error('this browser cannot rename a file on disk: use Save as… to write it under a new name');
+    }
+    if (!(await allowed(handle, 'readwrite'))) throw new Error('the browser was not allowed to rename it');
+    await handle.move(name);
+    await window.vxrProjects.put('files/' + id, handle);
+    app.renamed(handle.name);
+  } catch (e) {
+    // Chrome refuses to move onto a file the page holds no write access to, so a file of
+    // that name already there is never replaced.
+    const why = ['NoModificationAllowedError', 'InvalidModificationError', 'NotAllowedError'].includes(e.name)
+      ? `the browser did not allow it (a file named ${name} may already be there)` : e.message || String(e);
+    app.rename_failed(why);
+  }
+}
 async function openProject(id, name) {
   try {
     const v = await window.vxrProjects.get('files/' + id);
@@ -508,6 +543,8 @@ window.vxrHost = {
   },
   hasHandles: handles,
   saveVox: (id, name, bytes) => saveVox(id, name, bytes.slice()),
+  saveVoxAs: (id, name, bytes) => saveVoxAs(id, name, bytes.slice()),
+  renameFile,
   openProject,
   storeGet(key) {
     window.vxrProjects.get(key).catch(() => null)
@@ -708,16 +745,32 @@ async function main() {
   };
   // The island is served gzipped (Cloudflare does not compress a .vox itself) and unpacked here;
   // a browser without DecompressionStream takes the plain file.
-  const scene = async () => {
+  const island = async () => {
     if (typeof DecompressionStream !== 'function') return get('scene.vox');
     const r = await fetch('scene.vox.gz');
     if (!r.ok) throw new Error(`scene.vox.gz: ${r.status}`);
     return new Uint8Array(await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
   };
   const font = (n) => get('fonts/' + n).catch(() => new Uint8Array());
+  // A public link's "Open a copy in vxr" (/?open=s/<id>, worker/shares.ts) starts on a copy of
+  // its scene, under its name; the island when the link is gone.
+  const link = new URLSearchParams(location.search).get('open') ?? '';
+  const shared = /^s\/[A-Za-z0-9]{10}$/.test(link) ? link : null;
+  let copyFailed = false;
+  const scene = shared
+    ? fetch('/' + shared + '.vox').then(async (r) => {
+        if (!r.ok) throw new Error(`${shared}: ${r.status}`);
+        const name = decodeURIComponent(r.headers.get('x-vxr-name') || 'scene');
+        return [new Uint8Array(await r.arrayBuffer()), /\.vox$/i.test(name) ? name : name + '.vox'];
+      }).catch((e) => {
+        warn('open the public link')(e);
+        copyFailed = true;
+        return island().then((b) => [b, 'island.vox']);
+      })
+    : island().then((b) => [b, 'island.vox']);
   // The scene and fonts do not need the module: fetch them alongside the wasm, not after it.
   const assets = Promise.all([
-    scene(),
+    scene,
     font('Geist-Regular.ttf'), font('Geist-Medium.ttf'), font('Geist-SemiBold.ttf'),
     font('GeistMono-Regular.ttf'), font('GeistMono-Medium.ttf'), font('GeistMono-UltraBlack.ttf'),
     font('Inter-Regular.ttf'), font('lucide.ttf'),
@@ -725,8 +778,8 @@ async function main() {
   assets.catch(() => {}); // if init() throws first, its error is the one shown
   await init();
   fit();
-  const [vox, ...fonts] = await assets;
-  app = await start(canvas, vox, 'island.vox', dpr(), ...fonts);
+  const [[vox, sceneName], ...fonts] = await assets;
+  app = await start(canvas, vox, sceneName, dpr(), ...fonts);
   window.vxr = app; // for the console and crates/vxr-web/check
   // The System theme follows the page's light or dark setting; a picked theme is kept here.
   const dark = matchMedia('(prefers-color-scheme: dark)');
@@ -738,7 +791,11 @@ async function main() {
   for (const [kind, key] of await window.vxrKeys.load().catch(() => [])) app.restore_key(kind, key);
   for (const [key, bytes] of await window.vxrProjects.preload().catch(warn('read the projects list')) ?? []) app.preload(key, bytes);
   await readHolds();
-  app.launch();
+  if (shared && !copyFailed) app.launch_copy();
+  else app.launch();
+  if (copyFailed) app.toast('That public link no longer works: its owner may have unpublished it.');
+  // A reload now opens the editor as usual (the copy's edits are its draft), not a second copy.
+  if (shared) history.replaceState(null, '', '/');
   // The first-run tour, once, and never for a link to a scene or project or an embed. It starts
   // when the editor is in front: at once, or when the landing page opens it.
   let toured = false;

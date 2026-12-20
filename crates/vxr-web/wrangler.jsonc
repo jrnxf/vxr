@@ -1,6 +1,6 @@
 // The browser editor on Cloudflare: the static site in ./dist, and a small Worker (worker/) for
 // the optional account and the cloud projects behind /api/* and /account. Every other path is a
-// static file, served without running the Worker.
+// static file, served without running the Worker, except /s/*: the public links (worker/shares.ts).
 //
 // Secrets (`wrangler secret put`, or .dev.vars for `wrangler dev`, see .dev.vars.example):
 // BETTER_AUTH_SECRET signs sessions, TURNSTILE_SECRET_KEY checks the sign-up challenge and
@@ -16,7 +16,7 @@
     "binding": "ASSETS",
     // An unknown path gets dist/404.html (www/404.html) with status 404, not an empty page.
     "not_found_handling": "404-page",
-    "run_worker_first": ["/api/*", "/account"]
+    "run_worker_first": ["/api/*", "/account", "/s/*"]
   },
   "d1_databases": [
     {
