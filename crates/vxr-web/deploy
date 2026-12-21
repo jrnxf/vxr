@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # Build the site, apply the D1 migrations and deploy it to Cloudflare (the Worker with its static
-# assets, see wrangler.jsonc), as Workers Builds does for every push to main (see docs/deploy.md).
-# Deploy only from main; this is for deploying by hand. Log in once with `npx wrangler login`.
+# assets, see wrangler.jsonc), as Workers Builds does for every push to the release branch (see
+# docs/deploy.md). Production runs only what release holds, which release.yml moves to each v* tag, so
+# deploy only a clean checkout of origin/release; this is for deploying by hand. Log in once with
+# `npx wrangler login`.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-branch="$(git -C "$here" branch --show-current)"
-[ "$branch" = main ] || { echo "deploy only from main (on $branch)" >&2; exit 1; }
+git -C "$here" fetch --quiet origin release
+head="$(git -C "$here" rev-parse HEAD)"
+release="$(git -C "$here" rev-parse origin/release)"
+[ "$head" = "$release" ] || { echo "deploy only origin/release ($release), not $head" >&2; exit 1; }
 [ -z "$(git -C "$here" status --porcelain)" ] || { echo "commit or stash changes first" >&2; exit 1; }
 npm ci --prefix "$here" --no-audit --no-fund
 "$here/build"
