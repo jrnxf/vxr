@@ -377,7 +377,6 @@ impl App {
         )?;
         let editor = &mut host.editor;
         editor.ui.theme = load_theme();
-        editor.embed_viewer = Some(Box::new(|| vxr_app::embed::viewer(&vxr_app::embed::dir()).map(Some)));
         editor.ui.tour.seen = load_toured();
         if let Some(dir) = config_dir() {
             editor.projects = Projects::load(Box::new(Folder::new(dir.join("projects"))));

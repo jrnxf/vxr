@@ -1,5 +1,5 @@
 async () => {
-  // The embed folder the browser editor exported (check.js handed its six files to the check's
+  // The embed folder the browser editor exported (check.js handed its three files to the check's
   // server), opened as its own page from a plain host: crates/vxr-web/check opens
   // /__embed/island-embed/ and runs this in it.
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -12,10 +12,10 @@ async () => {
   const el = document.querySelector('voxel-scene');
   if (!el) return 'FAIL embed page has a voxel-scene tag: ' + document.title;
   const img = el.querySelector('img');
-  const tag = '<script src="voxel-scene.js" async></script>\n<voxel-scene src="island.vxrb" alt="island">\n  <img src="island.png" alt="">\n</voxel-scene>';
+  const tag = '<script src="' + location.origin + '/embed/v1/voxel-scene.js" async></script>\n<voxel-scene src="island.vxrb" alt="island">\n  <img src="island.png" alt="">\n</voxel-scene>';
   step('shows the scene, the tag to paste and no file note', document.title === 'island' && document.querySelector('pre').textContent === tag
     && document.getElementById('file').hidden && el.getBoundingClientRect().width > 300, document.querySelector('pre').textContent);
-  step('the exported viewer takes the exported scene live', (await until(() => el.dataset.live !== undefined || el.t?.error)) && !el.t.error, String(el.t?.error));
+  step('the site\'s viewer takes the exported scene live', (await until(() => el.dataset.live !== undefined || el.t?.error)) && !el.t.error, String(el.t?.error));
 
   // Which cells of a 320x200 grid hold the scene rather than the background. The background
   // is whatever the picture's left edge shows at that height (the poster's dark backdrop,

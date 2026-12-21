@@ -1,6 +1,6 @@
 async (stage) => {
-  // The embed in a real page (crates/vxr-embed/check opens check.html): one stage per call,
-  // so the check can take a screenshot between them.
+  // The embed in a real page (crates/vxr-embed/check opens check.html, and check-cross.html
+  // for the cross stage): one stage per call, so the check can take a screenshot between them.
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const until = async (f, ms = 15000) => {
     for (let t = 0; t < ms && !f(); t += 50) await sleep(50);
@@ -41,7 +41,8 @@ async (stage) => {
     for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) n++;
     return n;
   };
-  const wasms = () => performance.getEntriesByType('resource').filter((e) => e.name.endsWith('vxr_embed_bg.wasm')).length;
+  const loaded = (file) => performance.getEntriesByType('resource').map((e) => new URL(e.name)).filter((u) => u.pathname.endsWith('/' + file));
+  const wasms = () => loaded('vxr_embed_bg.wasm').length;
   const [a, b, c] = [$('bricks'), $('vox'), $('cut')];
 
   if (stage === 'first') {
@@ -252,6 +253,37 @@ async (stage) => {
     await sleep(300);
     step('the other scenes on the page still draw', !!a.viewer && a.draw() === true && live(a) && !a.t.error, `${a.t.error}`);
     wide.remove();
+  }
+
+  // check-cross.html on this origin, the viewer from another (?viewer=), as a page uses the
+  // hosted https://vxr.jrnxf.co/embed/v1/voxel-scene.js.
+  if (stage === 'cross') {
+    const far = $('far');
+    const viewer = new URL(new URLSearchParams(location.search).get('viewer'));
+    step('the page and the viewer are on two origins', viewer.origin !== location.origin, viewer.origin);
+    const script = Object.assign(document.createElement('script'), { src: viewer.href, async: true });
+    document.head.append(script);
+    step('a brick scene file goes live with the viewer from another origin', await until(() => live(far) || far.t?.error), far.t?.error);
+    const s = scene(grab(far));
+    seen('its first frame shows lit voxels', s.share > 0.03 && s.colours >= 4, JSON.stringify(s));
+    const [glue, wasm, file] = ['vxr_embed.js', 'vxr_embed_bg.wasm', 'world.vxrb'].map((f) => loaded(f));
+    const fromViewer = (u) => u.length === 1 && u[0].origin === viewer.origin && u[0].pathname.startsWith('/embed/v1/') && /^\?v=[0-9a-f]{16}$/.test(u[0].search);
+    step('the glue and the wasm come from beside the loader, stamped with its build', fromViewer(glue) && fromViewer(wasm) && glue[0].search === wasm[0].search,
+      [...glue, ...wasm].join(' '));
+    step('the scene file comes from beside the page', file.length === 1 && file[0].origin === location.origin, file.join(' '));
+    // What www/_headers gives /embed/v1/* (the check's server applies that file): CORS, so
+    // these reads work at all, the right types and a short cache.
+    const heads = await Promise.all(['voxel-scene.js', 'vxr_embed.js', 'vxr_embed_bg.wasm'].map(async (f) => {
+      try {
+        const r = await fetch(new URL(f, viewer), { mode: 'cors' });
+        return [r.ok, r.headers.get('content-type'), r.headers.get('cache-control')];
+      } catch (e) {
+        return [false, String(e)];
+      }
+    }));
+    const types = [/javascript/, /javascript/, /^application\/wasm/];
+    step('the viewer files answer other origins with their types and a 5 minute cache',
+      heads.every(([ok, type, cache], i) => ok && types[i].test(type) && cache === 'public, max-age=300'), JSON.stringify(heads));
   }
   return out.join('\n');
 }

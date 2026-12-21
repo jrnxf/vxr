@@ -9,7 +9,7 @@
 //! - [`demo`]: Help's demo tiles, scripted edits replayed into small looping renders.
 //! - [`color`]: hex, RGB and HSV for the palette editor.
 //! - `courier`: the desktop app's HTTPS calls to the vxr Worker for [`sync`].
-//! - `embed`: the desktop side of the Embed command: the viewer's files and the folder written.
+//! - `embed`: the desktop side of the Embed command: the folder it writes.
 //! - [`files`]: OBJ export files, the embed folder's files, and a zip to download several files at once.
 //! - [`fonts`]: loading the UI fonts.
 //! - [`host`]: what the native window and the browser page share: the surface, pointer routing

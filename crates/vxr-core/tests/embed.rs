@@ -2,12 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use vxr_core::files::{EMBED_VIEWER, File, embed_files, embed_snippet, embed_stem};
+use vxr_core::files::{EMBED_LOADER, embed_files, embed_snippet, embed_stem};
 use vxr_core::{BrickMap, Scene, bricks};
-
-fn viewer() -> Vec<File> {
-    EMBED_VIEWER.iter().map(|n| (n.to_string(), n.as_bytes().to_vec())).collect()
-}
 
 /// Every voxel with its colour, which is what a viewer draws.
 fn drawn(map: &BrickMap, palette: &[[u8; 4]; 256]) -> BTreeMap<[i32; 3], [u8; 4]> {
@@ -24,9 +20,9 @@ fn srcs(html: &str) -> Vec<&str> {
 }
 
 /// Catches: a scene file that is not what the view shows, a page or snippet naming a file
-/// the folder does not hold (a renamed viewer file, a stem escaped one way in the name and
-/// another in the tag), a scene name that breaks out of the page's HTML, and a page that
-/// shows the tag to paste on one line or with other text than the clipboard gets.
+/// the folder does not hold (a stem escaped one way in the name and another in the tag) or a
+/// viewer other than the hosted one, a scene name that breaks out of the page's HTML, and a
+/// page that shows the tag to paste on one line or with other text than the clipboard gets.
 #[test]
 fn the_folder_holds_what_the_view_shows_and_its_page_names_only_its_files() {
     let hostile = "my </pre><script>alert(1)</script> \"island\" & 'co'.vox";
@@ -35,7 +31,7 @@ fn the_folder_holds_what_the_view_shows_and_its_page_names_only_its_files() {
         // A world too wide to show as one map has no view to embed.
         let Ok(scene) = Scene::from_vox(&f.builder.build().write()) else { continue };
         let want = drawn(&scene.map, &scene.palette);
-        let made = embed_files(&scene, hostile, b"poster".to_vec(), viewer());
+        let made = embed_files(&scene, hostile, b"poster".to_vec(), EMBED_LOADER);
         if want.is_empty() {
             assert_eq!(made.unwrap_err(), "the scene is empty", "{}", f.name);
             continue;
@@ -44,15 +40,7 @@ fn the_folder_holds_what_the_view_shows_and_its_page_names_only_its_files() {
         let names: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
         assert_eq!(
             names,
-            [
-                "index.html",
-                "my-pre-script-alert-1-script-island-co.vxrb",
-                "my-pre-script-alert-1-script-island-co.png",
-                "voxel-scene.js",
-                "vxr_embed.js",
-                "vxr_embed_bg.wasm",
-                "licenses.txt"
-            ],
+            ["index.html", "my-pre-script-alert-1-script-island-co.vxrb", "my-pre-script-alert-1-script-island-co.png"],
             "{}",
             f.name
         );
@@ -61,7 +49,7 @@ fn the_folder_holds_what_the_view_shows_and_its_page_names_only_its_files() {
         assert_eq!(files[2].1, b"poster");
 
         let page = std::str::from_utf8(&files[0].1).unwrap();
-        assert_eq!(srcs(page), [names[3], names[1], names[2]], "{}", f.name);
+        assert_eq!(srcs(page), [EMBED_LOADER, names[1], names[2]], "{}", f.name);
         // The loader and the file:// note are the page's only scripts, and the name is text.
         assert_eq!(page.matches("<script").count(), 2);
         assert_eq!(page.matches("<voxel-scene").count(), 1);
@@ -72,29 +60,27 @@ fn the_folder_holds_what_the_view_shows_and_its_page_names_only_its_files() {
         let shown = page.split_once("<pre>").unwrap().1.split_once("</pre>").unwrap().0;
         let unescaped = ["&lt;", "&gt;", "&quot;", "&#39;", "&amp;"].iter().zip(["<", ">", "\"", "'", "&"]);
         let shown = unescaped.fold(shown.to_string(), |s, (from, to)| s.replace(from, to));
-        assert_eq!(shown, embed_snippet(hostile), "{}", f.name);
+        assert_eq!(shown, embed_snippet(hostile, EMBED_LOADER), "{}", f.name);
         checked += 1;
     }
     assert!(checked >= 20, "only {checked} fixtures had a view to embed");
 
-    let snippet = embed_snippet(hostile);
+    let snippet = embed_snippet(hostile, EMBED_LOADER);
     assert_eq!(
         srcs(&snippet),
-        ["voxel-scene.js", "my-pre-script-alert-1-script-island-co.vxrb", "my-pre-script-alert-1-script-island-co.png"]
+        [
+            "https://vxr.jrnxf.co/embed/v1/voxel-scene.js",
+            "my-pre-script-alert-1-script-island-co.vxrb",
+            "my-pre-script-alert-1-script-island-co.png"
+        ]
     );
     assert_eq!((snippet.matches("<script").count(), snippet.matches('<').count()), (1, 5));
 }
 
-/// Catches: a name made of nothing a file name keeps giving `.vxrb`, and a folder written
-/// without one of the files the tag loads.
+/// Catches: a name made of nothing a file name keeps giving `.vxrb`.
 #[test]
-fn an_unusable_name_and_a_missing_viewer_file() {
+fn an_unusable_name() {
     for (name, stem) in [("", "scene"), ("../../.vox", "scene"), ("île 2.VOX", "île-2"), ("a.b.vox", "a-b")] {
         assert_eq!(embed_stem(name), stem, "{name:?}");
     }
-    let mut scene = Scene::new([4, 4, 4]);
-    scene.edit([([1, 1, 1], 3)]);
-    let mut short = viewer();
-    short.remove(1);
-    assert_eq!(embed_files(&scene, "a.vox", Vec::new(), short).unwrap_err(), "the viewer file vxr_embed.js is missing");
 }

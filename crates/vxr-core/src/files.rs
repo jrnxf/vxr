@@ -1,5 +1,5 @@
 //! Model exports as files: OBJ with its `.mtl` and palette texture, PNG slices, the embed
-//! folder (a page with the `<voxel-scene>` tag and everything it loads), and a
+//! folder (a page with the `<voxel-scene>` tag, its scene file and poster), and a
 //! stored (not compressed) zip to hand several files to a browser as one download. And the
 //! `.vox` save: bytes checked to read back as the scene, written so a failure mid-write
 //! never leaves a part-written file.
@@ -118,11 +118,10 @@ pub fn sprite_png(scene: &Scene, only: Only) -> Result<(Vec<u8>, [u32; 2]), Stri
     Ok((png(s.width, s.height, &s.rgba)?, [s.width, s.height]))
 }
 
-/// The embed viewer's files, which a page with a `<voxel-scene>` tag loads from one folder:
-/// the loader the page includes, then the glue and the wasm it fetches, and the notices of
-/// the open source work compiled into them, which go wherever the viewer is copied
-/// (`crates/vxr-embed/build` makes all four).
-pub const EMBED_VIEWER: [&str; 4] = ["voxel-scene.js", "vxr_embed.js", "vxr_embed_bg.wasm", "licenses.txt"];
+/// The embed viewer's loader as vxr.jrnxf.co hosts it, the one script a page with a
+/// `<voxel-scene>` tag includes. It fetches the glue and the wasm beside it. `v1` always holds
+/// the newest release; a breaking change to the tag goes to `v2`.
+pub const EMBED_LOADER: &str = "https://vxr.jrnxf.co/embed/v1/voxel-scene.js";
 
 /// The poster's size in pixels: the tag's 16:10 shape, sharp at 640 CSS pixels wide on a
 /// screen with two pixels per point.
@@ -156,30 +155,28 @@ fn html(text: &str) -> String {
 }
 
 /// What a page needs to show the scene named `name` from an embed folder beside it: the
-/// loader's script and the tag, with the poster as its image so it paints before any script.
-pub fn embed_snippet(name: &str) -> String {
+/// script of the loader at `loader` (usually [`EMBED_LOADER`]) and the tag, with the poster as
+/// its image so it paints before any script.
+pub fn embed_snippet(name: &str, loader: &str) -> String {
     let stem = embed_stem(name);
     let alt = name.strip_suffix(".vox").or_else(|| name.strip_suffix(".VOX")).unwrap_or(name).trim();
     let alt = if alt.is_empty() { "A voxel scene".to_string() } else { html(alt) };
     format!(
         "<script src=\"{}\" async></script>\n<voxel-scene src=\"{stem}.vxrb\" alt=\"{alt}\">\n  <img src=\"{stem}.png\" alt=\"\">\n</voxel-scene>",
-        EMBED_VIEWER[0]
+        html(loader)
     )
 }
 
 /// The embed folder of what the view shows (the edited model, or every shown object in the
-/// world): `index.html` showing the tag, the scene as a brick scene file, `poster` (a PNG)
-/// and the viewer's files (`viewer`, named as [`EMBED_VIEWER`]). The page and the scene are
-/// first, so a reader of the list finds them there.
-pub fn embed_files(scene: &Scene, name: &str, poster: Vec<u8>, viewer: Vec<File>) -> Result<Vec<File>, String> {
+/// world): `index.html` showing the tag, the scene as a brick scene file and `poster` (a
+/// PNG). The page loads the viewer from `loader` (usually [`EMBED_LOADER`]), so the folder
+/// holds no viewer files.
+pub fn embed_files(scene: &Scene, name: &str, poster: Vec<u8>, loader: &str) -> Result<Vec<File>, String> {
     if scene.map.counts[1..].iter().all(|&n| n == 0) {
         return Err("the scene is empty".into());
     }
-    if let Some(missing) = EMBED_VIEWER.iter().find(|n| !viewer.iter().any(|f| f.0 == **n)) {
-        return Err(format!("the viewer file {missing} is missing"));
-    }
     let stem = embed_stem(name);
-    let snippet = embed_snippet(name);
+    let snippet = embed_snippet(name, loader);
     let title = html(name.strip_suffix(".vox").or_else(|| name.strip_suffix(".VOX")).unwrap_or(name).trim());
     let title = if title.is_empty() { "A voxel scene".to_string() } else { title };
     let page = format!(
@@ -209,27 +206,25 @@ pub fn embed_files(scene: &Scene, name: &str, poster: Vec<u8>, viewer: Vec<File>
       <code>http://localhost:8000</code>.
     </p>
     {tag}
-    <p>To put this scene on a page, copy every file of this folder but <code>index.html</code> beside the page and paste this into it:</p>
+    <p>To put this scene on a page, copy <code>{stem}.vxrb</code> and <code>{stem}.png</code> beside the page and paste this into it:</p>
     <pre>{shown}</pre>
-    <p>The scene needs WebGPU. A browser without it shows the picture.</p>
+    <p>The viewer loads from vxr.jrnxf.co, so each release reaches the page. The scene needs WebGPU. A browser without it shows the picture.</p>
     <script>
       if (location.protocol === 'file:') document.getElementById('file').hidden = false;
     </script>
   </body>
 </html>
 "#,
-        loader = EMBED_VIEWER[0],
+        loader = html(loader),
         tag = snippet.split_once('\n').map_or("", |s| s.1).replace('\n', "\n    "),
         // Line by line: `html` turns a line end, like any control character, into a space.
         shown = snippet.lines().map(html).collect::<Vec<_>>().join("\n"),
     );
-    let mut files = vec![
+    Ok(vec![
         ("index.html".to_string(), page.into_bytes()),
         (format!("{stem}.vxrb"), crate::bricks::encode(&scene.map, &scene.palette)),
         (format!("{stem}.png"), poster),
-    ];
-    files.extend(viewer.into_iter().filter(|f| EMBED_VIEWER.contains(&f.0.as_str())));
-    Ok(files)
+    ])
 }
 
 /// Seconds a turntable's animated file takes for one full turn, whatever its count of frames.

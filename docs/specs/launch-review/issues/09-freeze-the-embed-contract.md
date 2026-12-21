@@ -11,6 +11,6 @@
 - [ ] `src` is an observed attribute: a change loads the new scene.
 - [ ] The viewer frees its GPU objects when the element leaves the page.
 - [ ] A missing `src` shows a clear note.
-- [ ] A doc in `docs/` names the tag, `src`, `alt`, `poster`, `data-base`, the three events and their detail, and the file layout (7 files after #95).
+- [ ] A doc in `docs/` names the tag, `src`, `alt`, `poster`, `data-base`, the three events and their detail, and the file layout (3 files in the Embed folder, and the viewer at `/embed/v1/`).
 - [ ] The same doc states the `.vxrb` rules: readers accept version 1 for good, and tagged sections may follow the core data, which old readers skip.
 - [ ] The embed check covers the new behaviour.

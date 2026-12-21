@@ -1377,8 +1377,9 @@ async () => {
       await frames();
       step('Escape deselects and the tool is back', st().selected === 0 && st().tool === toolWas, `${st().selected} ${st().tool} ${toolWas}`);
       // Embed: the row puts the tag on the clipboard inside the click, traces the poster and
-      // downloads island-embed.zip: a folder with the page, the scene as a brick scene file,
-      // the 1280x800 poster and the viewer's files as the site serves them.
+      // downloads island-embed.zip: a folder with the page, the scene as a brick scene file and
+      // the 1280x800 poster. The tag loads the viewer from this site's /embed/v1/ (vxr.jrnxf.co in
+      // production), so the folder carries no viewer files.
       zipBlob = null; zipName = null;
       const tags = [];
       const realWrite = navigator.clipboard?.writeText;
@@ -1388,7 +1389,8 @@ async () => {
         await frames(14);
         const row = !!hit('export-embed');
         await click(...hit('export-embed'));
-        const tag = '<script src="voxel-scene.js" async></script>\n<voxel-scene src="island.vxrb" alt="island">\n  <img src="island.png" alt="">\n</voxel-scene>';
+        const loader = location.origin + '/embed/v1/voxel-scene.js';
+        const tag = '<script src="' + loader + '" async></script>\n<voxel-scene src="island.vxrb" alt="island">\n  <img src="island.png" alt="">\n</voxel-scene>';
         step('its Embed row puts the tag on the clipboard inside the click', row && !st().fileMenu && tags.length === 1 && tags[0] === tag, JSON.stringify(tags));
         await frames(2);
         const tracing = st().render.export !== null;
@@ -1396,13 +1398,12 @@ async () => {
         const files = zipBlob ? unzip(new Uint8Array(await zipBlob.arrayBuffer())) : {};
         const at = (n) => files['island-embed/' + n];
         const names = Object.keys(files).join(',');
-        const want = ['index.html', 'island.vxrb', 'island.png', 'voxel-scene.js', 'vxr_embed.js', 'vxr_embed_bg.wasm', 'licenses.txt'].map((n) => 'island-embed/' + n).join(',');
-        step('Embed traces the poster and downloads island-embed.zip, one folder of six files', tracing && zipName === 'island-embed.zip' && names === want, `${zipName} ${names} ${st().toast}`);
-        const served = await Promise.all(['voxel-scene.js', 'vxr_embed.js', 'vxr_embed_bg.wasm', 'licenses.txt'].map(async (n) => new Uint8Array(await (await fetch('embed/' + n)).arrayBuffer())));
-        const viewer = ['voxel-scene.js', 'vxr_embed.js', 'vxr_embed_bg.wasm', 'licenses.txt'].every((n, i) => at(n) && same(at(n), served[i]));
-        const wasm = at('vxr_embed_bg.wasm');
-        step('the zip carries the viewer as the site serves it', viewer && wasm && wasm.length > 100000 && wasm[1] === 0x61 && wasm[2] === 0x73 && wasm[3] === 0x6d, `${wasm && wasm.length} bytes of wasm`);
+        const want = ['index.html', 'island.vxrb', 'island.png'].map((n) => 'island-embed/' + n).join(',');
+        step('Embed traces the poster and downloads island-embed.zip, one folder of three files', tracing && zipName === 'island-embed.zip' && names === want, `${zipName} ${names} ${st().toast}`);
         const page = at('index.html') ? new TextDecoder().decode(at('index.html')) : '';
+        const got = await fetch(loader);
+        const js = got.ok ? await got.text() : '';
+        step('the page loads the viewer this site serves at /embed/v1/', page.includes('<script src="' + loader + '" async></script>') && js.includes('voxel-scene'), `${got.status} ${js.length} bytes`);
         const scene = at('island.vxrb');
         const poster = at('island.png');
         const pv = poster && new DataView(poster.buffer, poster.byteOffset);
@@ -1414,7 +1415,7 @@ async () => {
         // Hand the folder to the check's server, which serves it back as a plain host would:
         // crates/vxr-web/check opens its index.html next (check-embed.js).
         const kept = await Promise.all(Object.keys(files).map(async (n) => (await fetch('/__embed/' + n, { method: 'PUT', body: files[n] })).status));
-        step('the check keeps the folder to open its page', kept.length === 7 && kept.every((k) => k === 204), JSON.stringify(kept));
+        step('the check keeps the folder to open its page', kept.length === 3 && kept.every((k) => k === 204), JSON.stringify(kept));
         zipName = null;
         tags.length = 0;
         await key('k', cmd);

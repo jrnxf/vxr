@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- The page crates/vxr-embed/check opens for its cross-origin stage: one tag, and no script.
+     check.js adds the loader from another origin, as a page does with the hosted viewer. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>voxel-scene cross-origin check</title>
+    <style>
+      body { margin: 24px; font: 15px/1.5 system-ui, sans-serif; background: #fafaf7; color: #222; }
+      voxel-scene { width: 640px; max-width: 100%; }
+    </style>
+  </head>
+  <body>
+    <p>A brick scene file beside this page, with the viewer from another origin.</p>
+    <voxel-scene id="far" src="world.vxrb" alt="A small voxel world"></voxel-scene>
+  </body>
+</html>

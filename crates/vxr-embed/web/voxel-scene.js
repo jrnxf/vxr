@@ -1,8 +1,10 @@
+// <script src="https://vxr.jrnxf.co/embed/v1/voxel-scene.js" async></script>
 // <voxel-scene src="scene.vxrb" alt="A voxel island" autorotate>
 //   <img src="scene.png" alt="">
 // </voxel-scene>
 //
-// One tag for a vxr scene. The poster shows at once: an <img> child (best, the browser
+// One tag for a vxr scene. This script may come from another site than the page: it fetches
+// the glue and the wasm from beside itself (CORS), and the scene from `src`, beside the page. The poster shows at once: an <img> child (best, the browser
 // fetches it while it still parses the page) or a `poster` attribute. The viewer (the wasm
 // beside this script) loads only when the element first comes on screen, draws only while it
 // is on screen, and every element on a page shares one GPU device. Drag or the arrow keys
@@ -19,6 +21,9 @@
 // Third-party notices: licenses.txt, beside this file. Keep it with the viewer's files.
 (() => {
   const BASE = new URL('.', document.currentScript ? document.currentScript.src : location.href);
+  // The glue and the wasm of this build (crates/vxr-embed/build stamps it), so a cached glue
+  // never meets a newer wasm, or the other way round.
+  const BUILD = 'dev';
   const now = () => performance.now();
   let engine = null;
 
@@ -26,8 +31,8 @@
   function loadEngine() {
     if (!engine) {
       engine = (async () => {
-        const wasm = WebAssembly.compileStreaming(fetch(new URL('vxr_embed_bg.wasm', BASE)));
-        const glue = await import(new URL('vxr_embed.js', BASE).href);
+        const wasm = WebAssembly.compileStreaming(fetch(new URL('vxr_embed_bg.wasm?v=' + BUILD, BASE)));
+        const glue = await import(new URL('vxr_embed.js?v=' + BUILD, BASE).href);
         await glue.default({ module_or_path: await wasm });
         const err = await glue.gpu_init();
         if (err) throw new Error(err);

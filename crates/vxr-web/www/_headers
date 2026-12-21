@@ -13,3 +13,7 @@
   Cache-Control: public, max-age=300, must-revalidate
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
+/embed/v1/*
+  Access-Control-Allow-Origin: *
+  Cross-Origin-Resource-Policy: cross-origin
+  Cache-Control: public, max-age=300
