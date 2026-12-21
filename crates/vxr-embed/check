@@ -65,7 +65,9 @@ axi emulate --viewport "900x700x2" >/dev/null
 axi open "$url" >/dev/null
 # VXR_CHECK_NO_PIXELS=1: this browser cannot show a WebGPU canvas, so the steps that read
 # pixels are skipped (see check.js). Never set it where the picture can be read.
-[ -z "${VXR_CHECK_NO_PIXELS:-}" ] || axi eval "() => { window.__vxrNoPixels = true; return 'ok' }" >/dev/null
+# The flag lives on the page, so each page the check opens sets it again.
+no_pixels() { [ -z "${VXR_CHECK_NO_PIXELS:-}" ] || axi eval "() => { window.__vxrNoPixels = true; return 'ok' }" >/dev/null; }
+no_pixels
 results="$(stage first)"
 shot live
 results+=$'\n'"$(stage pan)"
@@ -76,6 +78,7 @@ shot poster
 results+=$'\n'"$(stage wide)"
 
 axi open "http://127.0.0.1:$port/check-cross.html?viewer=$viewer" >/dev/null
+no_pixels
 results+=$'\n'"$(stage cross)"
 shot cross
 
