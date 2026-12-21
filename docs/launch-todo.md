@@ -46,7 +46,7 @@ Verify each point before acting on it.
 ## Release wiring
 
 - [ ] Wire the Linux tarball into `release.yml` once it exists.
-- [ ] Workers Builds follows the `release` branch: the `vxr` Worker's production branch is `release`, and the `vxr-preview` trigger excludes `release` instead of `main` (`docs/deploy.md`, step 5). Until then every merge to `main` still goes live, and the release job's push to `release` deploys nothing.
+- [x] Workers Builds follows the `release` branch: the `vxr` Worker's production branch is `release`, and the `vxr-preview` trigger excludes `release` instead of `main` (`docs/deploy.md`, step 5). Done 2026-12-21.
 - [ ] Optional: a ruleset on `release` that blocks deletion and force-pushes. No ruleset covers `release` today, and the release job only fast-forwards it.
 - [ ] The hosted embed viewer in the privacy page: a page with an embed loads the viewer from vxr.jrnxf.co, so each of its visitors sends vxr.jrnxf.co a request. vxr has no privacy page yet; `docs/specs/launch-review/issues/05-privacy-page-and-data-cleanup.md` plans `/privacy` and has a box for this.
 
