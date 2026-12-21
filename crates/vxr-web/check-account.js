@@ -2,7 +2,7 @@ async (stage, arg) => {
   // Sign-in from the editor's account popover, against `wrangler dev --local` (check runs it in
   // this order, reading each email's code and link from the wrangler log between stages):
   // 'landing' (at /about) presses the landing page's Sign in, which goes into the editor and
-  // opens the popover; 'open' finds Sign in and opens the popover; 'ask' types the email and
+  // opens the popover; 'open' finds Sign in and opens the popover (and its privacy link); 'ask' types the email and
   // presses Enter, which runs Turnstile (the always-pass test key) and has the Worker send the
   // email; 'wrong' types a wrong code; 'code' types the code from the email (arg); 'menu' opens
   // the signed-in menu; 'out' signs out; 'listen' notes the account channel; 'link' finds this
@@ -75,6 +75,8 @@ async (stage, arg) => {
       await waitFor(() => shownId() === 'out');
       note('a used link lands on the page with the expired message and the email form',
         shownId() === 'out' && msg().classList.contains('error') && /expired or was used/.test(msg().textContent), JSON.stringify([shownId(), msg().textContent]));
+      const privacy = document.querySelector('#out a[href="/privacy"]');
+      note('the sign-in form links the privacy page', !!privacy && privacy.offsetParent !== null && /privacy and terms/.test(privacy.textContent), String(privacy?.outerHTML));
       return lines.join('\n');
     }
     if (stage === 'landed-out') {
@@ -141,6 +143,15 @@ async (stage, arg) => {
     await click('account');
     await until(() => shown() === 'email');
     step('Sign in opens the popover at its email step, the field focused', shown() === 'email' && window.vxr.wants_keyboard(), JSON.stringify(st().signIn));
+    // Its Privacy and terms link opens the privacy page in a new tab (window.open, stood in for
+    // here), with the popover left as it was.
+    const opened = [];
+    const open = window.open;
+    window.open = (...args) => { opened.push(args); return null; };
+    await click('account-privacy');
+    await until(() => opened.length > 0, 2000);
+    window.open = open;
+    step('the email step links the privacy page in a new tab', opened.length === 1 && opened[0][0] === '/privacy' && opened[0][1] === '_blank' && shown() === 'email', JSON.stringify(opened));
   } else if (stage === 'ask') {
     if (shown() !== 'email') { await click('account'); await until(() => shown() === 'email'); }
     await click('account-email');

@@ -28,6 +28,8 @@ struct Shot {
     system: Option<egui::Theme>,
     /// The last text a frame put on the clipboard.
     copied: Option<String>,
+    /// The last link a button asked to open (egui's OpenUrl).
+    opened: Option<String>,
 }
 
 impl Shot {
@@ -50,7 +52,7 @@ impl Shot {
             view_formats: &[],
         });
         let ed = Editor::new(gpu, scene, name, FORMAT, (w, h), ppp, crate::native::fonts())?;
-        Ok(Self { ed, target, time: 0.0, host: Vec::new(), system: None, copied: None })
+        Ok(Self { ed, target, time: 0.0, host: Vec::new(), system: None, copied: None, opened: None })
     }
 
     /// Draw `n` frames (egui needs a couple to lay out and upload fonts).
@@ -76,8 +78,10 @@ impl Shot {
             let (host, platform) = self.ed.frame(input, &view);
             self.host.extend(host);
             for c in platform.commands {
-                if let egui::OutputCommand::CopyText(text) = c {
-                    self.copied = Some(text);
+                match c {
+                    egui::OutputCommand::CopyText(text) => self.copied = Some(text),
+                    egui::OutputCommand::OpenUrl(open) => self.opened = Some(open.url),
+                    _ => {}
                 }
             }
         }
@@ -2000,6 +2004,13 @@ fn library(dir: &Path) -> Result<(), String> {
         format!("Sign in opens the popover at its email step ({shown:?})"),
     )?;
     a.save_png(&dir.join("app-2x-account-email.png"))?;
+    a.opened = None;
+    a.ui_click("account-privacy")?;
+    a.frames(2);
+    check(
+        a.opened.as_deref() == Some("/privacy") && a.ed.ui.sign_in.shown() == Some("email"),
+        format!("the email step links the privacy page before an email is given ({:?})", a.opened),
+    )?;
     a.type_into("account-email", "ada@example.com")?;
     let asked = a.host.contains(&Action::SendCode);
     serve(&mut a, &mut pa);

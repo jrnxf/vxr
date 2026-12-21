@@ -8,9 +8,12 @@
 //   /api/account     deleting the account and everything it keeps (worker/account.ts)
 //   /account         the sign-in page (site/src/account/, built into dist/account.html)
 //   /s/*             a public link's page, snapshot and poster, for anybody (worker/shares.ts)
+//
+// Once a day the cron trigger (wrangler.jsonc) runs the cleanup (worker/cleanup.ts).
 import { deleteAccount } from './account';
 import { type Auth, fromApp, makeAuth } from './auth';
-import { HSTS } from './headers';
+import { scheduled } from './cleanup';
+import { BEACON, HSTS } from './headers';
 import { type Mailer, mailerFor } from './mail';
 import { LIMITS, type Limits, json, problem, projects, usage } from './projects';
 import { publicShare, shares } from './shares';
@@ -83,12 +86,13 @@ export function ipKey(address: string): string {
     .join(':')}::/64`;
 }
 
-// The account page's policy: Turnstile's script and frame, and otherwise only this site.
+// The account page's policy: Turnstile's script and frame, Cloudflare Web Analytics' beacon
+// (named on the privacy page), and otherwise only this site.
 const ACCOUNT_CSP = [
   "default-src 'none'",
-  "script-src 'self' https://challenges.cloudflare.com",
+  `script-src 'self' https://challenges.cloudflare.com ${BEACON.script}`,
   'frame-src https://challenges.cloudflare.com',
-  "connect-src 'self'",
+  `connect-src 'self' ${BEACON.connect}`,
   "style-src 'self'",
   "img-src 'self' data:",
   "font-src 'self'",
@@ -304,5 +308,8 @@ export async function handle(req: Request, env: Env, deps: Deps = DEFAULT): Prom
 export default {
   fetch(req, env) {
     return handle(req, env);
+  },
+  scheduled(controller, env, ctx) {
+    ctx.waitUntil(scheduled(env, controller.scheduledTime));
   },
 } satisfies ExportedHandler<Env>;

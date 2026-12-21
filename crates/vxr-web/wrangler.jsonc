@@ -28,6 +28,11 @@
   ],
   "r2_buckets": [{ "binding": "PROJECTS", "bucket_name": "vxr-projects" }],
   "observability": { "enabled": true },
+  // The daily cleanup (worker/cleanup.ts): expired sessions and sign-in records, and the email
+  // log and rate limit records older than a day. Production's deploy (`wrangler deploy`) sets it.
+  // The preview Worker inherits it, but its branch builds only upload versions, so it runs there
+  // only after a full `wrangler deploy --env preview`.
+  "triggers": { "crons": ["17 3 * * *"] },
   "routes": [{ "pattern": "vxr.jrnxf.co", "custom_domain": true }],
   // Production answers on its own domain only: no workers.dev address and no per-version preview
   // address, either of which would serve production's secrets, database and bucket.

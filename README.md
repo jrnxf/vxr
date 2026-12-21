@@ -91,3 +91,4 @@ The desktop app builds on macOS today. It builds and passes its tests on Linux i
 - [docs/checks.md](docs/checks.md): what the tests and checks cover.
 - [docs/deploy.md](docs/deploy.md) and [docs/release.md](docs/release.md): how the site deploys and how a release is cut.
 - [SECURITY.md](SECURITY.md): how to report a security problem.
+- [Privacy and terms](https://vxr.jrnxf.co/privacy): what the site, the account and the cloud library keep, for how long, and the library's terms.

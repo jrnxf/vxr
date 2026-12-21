@@ -1,3 +1,4 @@
+import { BEACON } from './headers';
 import { body, json, type Limits, nameOf, newVersion, problem, type Store, USED } from './projects';
 import { voxProblem } from './vox';
 
@@ -263,11 +264,12 @@ export async function unshare(env: Store, user: string, project: string): Promis
 
 const PAGE_CSP = [
   "default-src 'none'",
-  "script-src 'self' 'wasm-unsafe-eval'",
+  // Cloudflare Web Analytics' beacon, named on the privacy page.
+  `script-src 'self' 'wasm-unsafe-eval' ${BEACON.script}`,
   // The viewer's shadow root carries its own <style>.
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self'",
-  "connect-src 'self'",
+  `connect-src 'self' ${BEACON.connect}`,
   "font-src 'self'",
   "base-uri 'none'",
   "form-action 'none'",

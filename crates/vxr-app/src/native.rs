@@ -105,6 +105,18 @@ pub const SERVER: &str = "https://vxr.jrnxf.co";
 /// launch and whenever the window comes to the front).
 const CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
 
+/// A link the UI gives as a path on the site (the privacy page) goes to `server`, where the
+/// browser editor would open it on its own site.
+fn on_server(platform: &mut egui::PlatformOutput, server: &str) {
+    for c in &mut platform.commands {
+        if let egui::OutputCommand::OpenUrl(open) = c
+            && open.url.starts_with('/')
+        {
+            open.url = format!("{}{}", server.trim_end_matches('/'), open.url);
+        }
+    }
+}
+
 /// The Worker to sign in to: `VXR_SERVER` (a local `wrangler dev`, say), else [`SERVER`].
 fn server() -> String {
     std::env::var("VXR_SERVER").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| SERVER.into())
@@ -478,7 +490,8 @@ impl State {
     fn redraw(&mut self) -> Option<std::time::Duration> {
         let Self { window, egui, host, desktop, .. } = self;
         match host.frame(|_| egui.take_egui_input(window), || window.pre_present_notify()) {
-            Drawn::Yes(actions, platform) => {
+            Drawn::Yes(actions, mut platform) => {
+                on_server(&mut platform, &server());
                 egui.handle_platform_output(window, *platform);
                 for a in actions {
                     run_action(&mut host.editor, desktop, a);
@@ -624,6 +637,25 @@ impl ApplicationHandler<Wake> for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The popover's privacy link is a path; the desktop opens it on the Worker it signs in to,
+    /// and leaves a full address alone.
+    #[test]
+    fn a_path_link_opens_on_the_server() {
+        let mut out = egui::PlatformOutput::default();
+        out.commands.push(egui::OutputCommand::OpenUrl(egui::OpenUrl::new_tab("/privacy")));
+        out.commands.push(egui::OutputCommand::OpenUrl(egui::OpenUrl::new_tab("https://github.com/jrnxf/vxr")));
+        on_server(&mut out, "http://localhost:8787/");
+        let urls: Vec<_> = out
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::OpenUrl(o) => Some(o.url.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(urls, ["http://localhost:8787/privacy", "https://github.com/jrnxf/vxr"]);
+    }
 
     /// The OBJ dialog confirms the .obj alone: the files written beside it are found and
     /// named before they replace anything.

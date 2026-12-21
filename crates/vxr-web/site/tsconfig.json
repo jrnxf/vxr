@@ -13,5 +13,10 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["src", "vite.config.mts", "vite.account.config.mts"]
+  "include": [
+    "src",
+    "vite.config.mts",
+    "vite.account.config.mts",
+    "vite.privacy.config.mts"
+  ]
 }
