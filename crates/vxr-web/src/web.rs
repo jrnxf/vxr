@@ -283,6 +283,9 @@ pub struct App {
     cursor: egui::CursorIcon,
     /// Text a field copied or cut in the last frame, for the page to put on the clipboard.
     copied: Option<String>,
+    /// A link a button pressed in the last frame (egui's OpenUrl), for the page to open in a
+    /// new tab.
+    opened: Option<String>,
     /// The system is in dark mode (`prefers-color-scheme`), for the System theme.
     dark: bool,
     /// Terminal agents through `vxr bridge`; the page's script owns the WebSocket.
@@ -363,6 +366,7 @@ pub async fn start(
         modifiers: egui::Modifiers::default(),
         cursor: egui::CursorIcon::Default,
         copied: None,
+        opened: None,
         dark: true,
         bridge,
         downloads: Vec::new(),
@@ -560,6 +564,12 @@ impl App {
         self.copied.take()
     }
 
+    /// The link a button asked to open in the last frame (the account popover's privacy page,
+    /// the Agents tab's desktop app), for the page to open in a new tab.
+    pub fn take_opened(&mut self) -> Option<String> {
+        self.opened.take()
+    }
+
     /// True when (x, y) is on the focused text field, where a right click opens the
     /// browser's menu with Paste.
     pub fn over_field(&self, x: f32, y: f32) -> bool {
@@ -636,12 +646,12 @@ impl App {
         let Drawn::Yes(actions, platform) = drawn else { return };
         self.cursor = platform.cursor_icon;
         // Kept until the page takes it, so a frame drawn in between does not wipe it.
-        let copied = platform.commands.into_iter().rev().find_map(|c| match c {
-            egui::OutputCommand::CopyText(text) => Some(text),
-            _ => None,
-        });
-        if copied.is_some() {
-            self.copied = copied;
+        for c in platform.commands {
+            match c {
+                egui::OutputCommand::CopyText(text) => self.copied = Some(text),
+                egui::OutputCommand::OpenUrl(open) => self.opened = Some(open.url),
+                _ => {}
+            }
         }
         for a in actions {
             if !self.bridge.act(&a, &mut self.host.editor) {

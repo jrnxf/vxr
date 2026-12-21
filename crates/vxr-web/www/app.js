@@ -674,11 +674,21 @@ function step(now) {
   document.documentElement.dataset.booted = '';
 }
 
-// A frame, then whatever a button in it copied, while still inside the event that asked.
+// A frame, then whatever a button in it copied or asked to open, while the click that asked is
+// still the user's gesture (a new tab needs one, as the clipboard does).
 function stepAndCopy(now) {
   step(now);
   const copied = app.take_copied();
   if (copied !== undefined) copyText(copied);
+  const opened = app.take_opened();
+  if (opened !== undefined) openLink(opened);
+}
+
+// A link from a button in the editor (egui's OpenUrl): a path on this site or an https address,
+// in a new tab that cannot reach back into this one.
+function openLink(url) {
+  if (!/^(\/(?!\/)|https:\/\/)/.test(url)) return console.warn('vxr: not opening', url);
+  window.open(url, '_blank', 'noopener');
 }
 
 function tick(now) {
