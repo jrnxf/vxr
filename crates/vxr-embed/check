@@ -32,9 +32,11 @@ run() { if [ "${VXR_TOOLS:-}" = path ]; then "$@"; else "$root/dev" "$@"; fi; }
 cd "$root"
 scenes="$(mktemp -d)"
 run cargo run -q --release -p vxr-embed --example scenes -- "$scenes" >&2
-run node "$here/check-server.js" "$port" "$dist" "$scenes" "$here" &
+# Node itself, not the dev shell around it, so that cleanup's kill stops the servers.
+node="$(run sh -c 'command -v node')"
+"$node" "$here/check-server.js" "$port" "$dist" "$scenes" "$here" &
 server=$!
-./dev node "$here/check-server.js" --hosted "$root/crates/vxr-web/www/_headers" "$((port + 1))" "$dist" &
+"$node" "$here/check-server.js" --hosted "$root/crates/vxr-web/www/_headers" "$((port + 1))" "$dist" &
 hosted=$!
 export CHROME_DEVTOOLS_AXI_SESSION=vxr-embed-check-$$
 # VXR_CHECK_CHROME_ARGS replaces the flags where Chrome has no GPU (CI: a software WebGPU adapter).
