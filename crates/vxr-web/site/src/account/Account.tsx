@@ -230,6 +230,13 @@ export function Account() {
           </button>
         </form>
         <div id="challenge" ref={challenge} />
+        <p class="fine muted">
+          What vxr keeps and why:{" "}
+          <a id="privacy" href="/privacy">
+            privacy and terms
+          </a>
+          .
+        </p>
       </section>
 
       <section id="sent" hidden={view !== "sent"}>

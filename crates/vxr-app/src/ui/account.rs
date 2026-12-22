@@ -58,6 +58,9 @@ const DONE_FOR: f64 = 1.1;
 /// The size of the page's bot check (Turnstile), which it lays over the popover when it has
 /// a question for the user.
 const CHALLENGE: Vec2 = vec2(300.0, 65.0);
+/// The privacy page, as a path: the browser opens it on the site the editor came from, the
+/// desktop app on the Worker it signs in to (`native.rs`).
+pub const PRIVACY: &str = "/privacy";
 pub const WRONG_CODE: &str = "That code doesn't match. Check the newest email.";
 
 /// The sign-in popover's state.
@@ -751,7 +754,14 @@ impl Hybrid {
         let g = para(ui, &[(fine, sans(12.0), th().faint)], iw, 17.0);
         let gh = g.size().y;
         ui.painter().galley(pos2(x, y + 12.0), g, th().faint);
-        y + 12.0 + gh + PAD - o.y
+        y += 12.0 + gh;
+        // What an account keeps, before the person gives an email: the site's privacy page.
+        let (r, pressed) = link(ui, pos2(x, y + 8.0), "Privacy and terms", "account-privacy");
+        self.hits.insert("account-privacy".into(), r);
+        if pressed {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(PRIVACY));
+        }
+        y + 8.0 + r.height() + PAD - o.y
     }
 
     /// The room the page's bot check takes when it has a question for the user, under `y`.

@@ -3,7 +3,7 @@
 # the wasm (profile wasm, wasm-opt -Oz), the page and its icons, the UI fonts with their licences, the
 # embed viewer (crates/vxr-embed/build, its three files in embed/v1/, which every embed and the
 # public links load), the
-# prototype's island as scene.vox, the landing page and the account page (site/, Preact pre-rendered with Vite from the npm
+# prototype's island as scene.vox, the landing page, the account page and the privacy page (site/, Preact pre-rendered with Vite from the npm
 # packages in package.json). Serve dist/ from any static host (the account page needs the Worker,
 # see wrangler.jsonc); deploy with ./deploy. TURNSTILE_SITE_KEY sets the Turnstile site key of the
 # account page and the editor's sign-in popover; unset, it is Cloudflare's always-pass test key.
@@ -62,6 +62,9 @@ fs.writeFileSync(f, js.replace(line, \"const TURNSTILE_SITE_KEY = '\" + key + \"
 # The account page (site/account.html), pre-rendered the same way; the site key is baked into its script.
 TURNSTILE_SITE_KEY="$site_key" VITE_CONFIG_NATIVE_IGNORE_WARNING=true "$here/node_modules/.bin/vite" build "$here/site" \
   --config "$here/site/vite.account.config.mts" --logLevel warn
+# The privacy page (site/privacy.html), pre-rendered the same way; Cloudflare serves it at /privacy.
+VITE_CONFIG_NATIVE_IGNORE_WARNING=true "$here/node_modules/.bin/vite" build "$here/site" \
+  --config "$here/site/vite.privacy.config.mts" --logLevel warn
 node --input-type=module -e "
 import fs from 'node:fs';
 const core = fs.readFileSync('prototype/src/core.js', 'utf8');

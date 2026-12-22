@@ -8,6 +8,8 @@
 //            Open the editor with no wait, which starts the tour
 //   share    at /about: the title, the share tags and image, favicon.ico, robots.txt, the
 //            sitemap, llms.txt, the 404 page, and the island fetched gzipped
+//   privacy  /privacy: what is stored and how long, the processors, the embed and the beacon,
+//            export and delete, the terms, the contact, its policy; privacy-phone: it fits a phone
 //   again    a returning visit: no landing, the boot cube until the editor draws
 //   deep     ?open= ?project= ?embed skip the landing and the tour for a browser that never saw them
 async (stage) => {
@@ -29,6 +31,7 @@ async (stage) => {
     step('the landing offers the editor and a .vox file', text($('land-open')).startsWith('Open the editor') && text($('land-file')) === 'Open a .vox file');
     step('the landing says no account is needed and where to sign in', /No account needed/.test(text(document.querySelector('.reassure'))) && !!document.querySelector('.reassure a[href="/account"]') && !!document.querySelector('.land-top a[href="/account"]'));
     step('the landing links the repository', !!document.querySelector('.land-top a[href^="https://github.com/"]'));
+    step('the landing footer links the privacy page and the licences', shown(document.querySelector('.land-foot a[href="/privacy"]')) && shown(document.querySelector('.land-foot a[href="/licenses.txt"]')));
     step('the island picture is the editor\'s own shot', $('land-frame').firstElementChild.complete && $('land-frame').firstElementChild.naturalWidth === 1280, 'not loaded');
     step('the boot screen and the error message stay out of the landing', !shown($('boot')) && !shown($('msg')));
     step('the editor behind the landing takes no keys or pointer', $('c').inert);
@@ -61,7 +64,7 @@ async (stage) => {
     step('favicon.ico is there', ico === 200 && /icon/.test(icoType), `${ico} ${icoType}`);
     const [, , robots] = await head('/robots.txt');
     const [mapStatus, , map] = await head('/sitemap.xml');
-    step('robots.txt names the sitemap, and the sitemap lists the site', /^Sitemap: https:\/\/vxr\.jrnxf\.co\/sitemap\.xml$/m.test(robots) && mapStatus === 200 && map.includes('<loc>https://vxr.jrnxf.co/</loc>'));
+    step('robots.txt names the sitemap, and the sitemap lists the site', /^Sitemap: https:\/\/vxr\.jrnxf\.co\/sitemap\.xml$/m.test(robots) && mapStatus === 200 && map.includes('<loc>https://vxr.jrnxf.co/</loc>') && map.includes('<loc>https://vxr.jrnxf.co/privacy</loc>'));
     const [llms, , pitch] = await head('/llms.txt');
     step('llms.txt says what vxr is', llms === 200 && /^# vxr/.test(pitch) && /not affiliated with MagicaVoxel/.test(pitch));
     const [missing, missingType, page] = await head('/no-such-page');
@@ -69,6 +72,29 @@ async (stage) => {
     const gz = performance.getEntriesByType('resource').filter((e) => /\/scene\.vox(\.gz)?$/.test(e.name)).map((e) => new URL(e.name).pathname);
     step('the island comes gzipped, never as the plain .vox', gz.length > 0 && gz.every((p) => p === '/scene.vox.gz'), JSON.stringify(gz));
     step('the gzipped island opened as the whole scene', JSON.parse(window.vxr.state()).voxels > 100000, window.vxr.state().slice(0, 80));
+  } else if (stage === 'privacy' || stage === 'privacy-phone') {
+    // /privacy, pre-rendered with no editor: what a person reads before giving an email.
+    const all = text(document.body);
+    const section = (id) => text($(id) ?? document.createElement('p'));
+    step(`${stage}: the page fits the width, with no sideways scroll`, root.scrollWidth <= innerWidth, `${root.scrollWidth} > ${innerWidth}`);
+    if (stage === 'privacy') {
+      const res = await fetch('/privacy', { cache: 'no-store' });
+      const policy = res.headers.get('content-security-policy') ?? '';
+      step('/privacy is the privacy page', res.status === 200 && location.pathname === '/privacy' && document.title === 'vxr privacy and terms' && /^Privacy and terms$/.test(text(document.querySelector('h1'))), `${res.status} ${document.title}`);
+      step('it is served pre-rendered under the site\'s policy, which allows the analytics beacon',
+        !!document.querySelector('#root main') && /script-src [^;]*https:\/\/static\.cloudflareinsights\.com/.test(policy) && /connect-src [^;]*https:\/\/cloudflareinsights\.com/.test(policy) && !/unsafe-inline/.test(policy) && !document.querySelector('style, script:not([src])'), policy);
+      const rows = [...document.querySelectorAll('#stored .row')].map((r) => r.id);
+      step('it says what is stored and how long, for each kind', ['stored-account', 'stored-sessions', 'stored-sign-in', 'stored-limits', 'stored-library', 'stored-links', 'stored-logs'].every((id) => rows.includes(id))
+        && document.querySelectorAll('#stored .keep').length === rows.length && /60 days/.test(section('stored-sessions')) && /10 minutes/.test(section('stored-sign-in')) && /7 days/.test(section('stored-logs')), JSON.stringify(rows));
+      step('it names the processors', ['Cloudflare', 'Resend', 'Turnstile'].every((n) => section('processors').includes(n)), section('processors').slice(0, 120));
+      step('it says an embed loads the viewer from vxr.jrnxf.co and vxr keeps no record of its visitors', /vxr\.jrnxf\.co/.test(section('embeds')) && /IP address/.test(section('embeds')) && /referrer/.test(section('embeds')) && /keeps no record/.test(section('embeds')));
+      step('it names Cloudflare Web Analytics', /Cloudflare Web Analytics/.test(section('analytics')) && /static\.cloudflareinsights\.com/.test(section('analytics')));
+      step('it says how to export and delete', /Export library/.test(section('rights')) && /Delete account/.test(section('rights')));
+      step('it has the cloud library\'s terms', document.querySelectorAll('#terms li').length === 3 && /no warranty/.test(section('terms')));
+      const mails = [...document.querySelectorAll('a[href^="mailto:"]')].map((a) => a.getAttribute('href'));
+      step('it gives a contact address', mails.length > 0 && mails.every((m) => /^mailto:[^@\s]+@[^@\s]+\.[a-z]+$/.test(m)) && !/PENDING/.test(all), JSON.stringify(mails));
+      step('it leads back to the editor', !!document.querySelector('.brand[href="/"]') && !!document.querySelector('footer a[href="/"]'));
+    }
   } else if (stage === 'ready') {
     step('/about shows the landing again', root.dataset.landing === 'on' && shown($('landing')) && location.pathname === '/about', location.pathname + ' ' + root.dataset.landing);
     step('the button is full and says Ready once the editor is', await until(() => $('land-open').classList.contains('ready')) && $('land-load').textContent === 'Ready', $('land-load').textContent);

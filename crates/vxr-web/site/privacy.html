@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>vxr privacy and terms</title>
+    <meta
+      name="description"
+      content="What vxr stores, for how long, who processes it, and how to export or delete it"
+    />
+    <link rel="canonical" href="https://vxr.jrnxf.co/privacy" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <!--
+  The privacy page and the cloud library's terms (built into dist/privacy.html, served at
+  /privacy as a static file under the site's policy in www/_headers). The page is Preact
+  (src/privacy/), pre-rendered into this file at build time. It has no behaviour, so its script
+  only carries the stylesheet and never hydrates.
+-->
+    <script type="module" src="/src/privacy/entry.tsx" prerender></script>
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>

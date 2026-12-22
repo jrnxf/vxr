@@ -221,6 +221,10 @@ export function Landing() {
             />
           </div>
         </div>
+        <footer class="land-foot">
+          <a href="/privacy">Privacy and terms</a>
+          <a href="/licenses.txt">Licences</a>
+        </footer>
       </main>
       <div id="hero" ref={hero} hidden>
         <img alt="" />

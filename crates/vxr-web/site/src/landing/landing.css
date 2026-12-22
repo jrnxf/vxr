@@ -25,7 +25,8 @@ html[data-landing="on"] #landing {
   transition: opacity 200ms ease;
 }
 .land-top,
-.land-body {
+.land-body,
+.land-foot {
   box-sizing: border-box;
   width: 100%;
   max-width: 1280px;
@@ -67,8 +68,34 @@ html[data-landing="on"] #landing {
   grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
   gap: clamp(24px, 5vw, 64px);
   align-items: center;
-  min-height: calc(100vh - 80px);
+  /* The top bar (80 px) and the footer (48 px) share the first screen with it. */
+  min-height: calc(100vh - 128px);
   padding-block: 24px 48px;
+}
+.land-foot {
+  display: flex;
+  gap: 20px;
+  align-items: center;
+  height: 48px;
+  font-size: 13px;
+  transition: opacity 200ms ease;
+}
+.land-foot a {
+  color: #737373;
+  text-decoration: none;
+}
+.land-foot a:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .land-foot a:hover {
+    color: #fafafa;
+  }
+}
+.leaving .land-foot {
+  opacity: 0;
 }
 .land-copy {
   transition:
