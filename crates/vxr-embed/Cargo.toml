@@ -16,7 +16,7 @@ vxr-core.workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 vxr-render.workspace = true
 bytemuck.workspace = true
-wgpu = { version = "30.0.1", default-features = false, features = ["webgpu", "wgsl", "std"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["webgpu", "wgsl", "std"] }
 # Pinned exactly: wasm-bindgen-cli in nix/flake.nix must match it.
 wasm-bindgen = "=0.2.129"
 wasm-bindgen-futures = "0.4"
